@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/novapixel1010/kyberforge/runner/plugin"
+	"github.com/novapixel1010/kyberforge/runner/plugins"
 	"github.com/novapixel1010/kyberforge/store"
 )
 
@@ -38,6 +39,8 @@ type Agent struct {
 	CacheDir string
 	Version  string
 	Log      *slog.Logger
+	// Sync, when set (remote nodes), mirrors repository plugins from the coordinator.
+	Sync *plugins.NodeSync
 
 	hw      store.Hardware
 	mu      sync.Mutex
@@ -55,6 +58,9 @@ func (a *Agent) Run(ctx context.Context) error {
 		return fmt.Errorf("create cache dir %s: %w", a.CacheDir, err)
 	}
 	a.cleanStaleWorkDirs()
+	if a.Sync != nil {
+		a.Sync.LoadLocal()
+	}
 	a.hw = DetectHardware(ctx, a.Registry)
 	a.Log.Info("node hardware detected", "cpus", a.hw.CPUs, "render_devices", a.hw.RenderDevices, "nvidia", a.hw.NvidiaGPUs,
 		"hw_encoders", a.hw.HWEncoders, "plugins", a.hw.Plugins, "ffmpeg", a.hw.FFmpegVersion)
@@ -63,6 +69,16 @@ func (a *Agent) Run(ctx context.Context) error {
 	hwSent := time.Time{}
 	for {
 		hb := Heartbeat{ActiveWorkers: int(a.active.Load()), Version: a.Version, Started: started}
+		// Plugin set can change at runtime (installs on the coordinator, node sync).
+		ids, versions := SupportedPlugins(a.Registry, a.hw.Binaries)
+		var perrs map[string]string
+		if a.Sync != nil {
+			perrs = a.Sync.Errors()
+		}
+		if fmt.Sprint(ids, versions, perrs) != fmt.Sprint(a.hw.Plugins, a.hw.PluginVersions, a.hw.PluginErrors) {
+			a.hw.Plugins, a.hw.PluginVersions, a.hw.PluginErrors = ids, versions, perrs
+			hwSent = time.Time{}
+		}
 		if time.Since(hwSent) > time.Minute {
 			hw := a.hw
 			hb.Hardware = &hw
@@ -88,6 +104,11 @@ func (a *Agent) Run(ctx context.Context) error {
 			started = false
 			if hb.Hardware != nil {
 				hwSent = time.Now()
+			}
+			if a.Sync != nil && a.Sync.Apply(ctx, cfg.Plugins) {
+				hwSent = time.Time{} // report new plugin versions right away
+				a.reconcile(ctx, *cfg)
+				continue
 			}
 			a.reconcile(ctx, *cfg)
 		}

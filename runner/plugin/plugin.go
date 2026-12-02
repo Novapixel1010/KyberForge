@@ -56,6 +56,8 @@ type Manifest struct {
 	Default     bool     `json:"default"`  // installed and enabled on first start
 	Requires    []string `json:"requires"` // binaries that must exist on the node
 	Fields      []Field  `json:"fields"`
+	Tags        []string `json:"tags"`
+	Icon        string   `json:"icon,omitempty"`
 }
 
 // Candidate is a file the scanner offers to plugins.
@@ -260,6 +262,13 @@ func (r *Registry) Register(e Executor) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.plugins[e.Manifest().ID] = e
+}
+
+// Unregister removes an executor (repository plugin uninstall).
+func (r *Registry) Unregister(id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.plugins, id)
 }
 
 // Get looks up an executor by id.

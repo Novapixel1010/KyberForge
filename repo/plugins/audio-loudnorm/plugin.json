@@ -1,0 +1,22 @@
+{
+  "id": "audio-loudnorm",
+  "name": "Audio Loudness Normalizer",
+  "version": "1.0.2",
+  "author": "KyberForge",
+  "summary": "EBU R128 loudness normalization so dialogue and explosions play at a consistent volume. Video is copied untouched.",
+  "tags": ["audio", "post-process"],
+  "requires": ["ffmpeg", "bash"],
+  "platforms": ["linux/amd64", "linux/arm64"],
+  "gpus": [],
+  "exec": { "command": ["bash", "run.sh"], "timeout_minutes": 240 },
+  "match": { "extensions": [".mkv", ".mp4", ".m4a", ".mp3", ".flac"] },
+  "fields": [
+    { "key": "target_lufs", "label": "Integrated loudness target (LUFS)", "type": "int", "default": -16, "min": -31, "max": -5,
+      "help": "-16 for streaming/home use, -23 for EBU broadcast." },
+    { "key": "true_peak", "label": "True peak limit (dBTP)", "type": "string", "default": "-1.5" },
+    { "key": "codec", "label": "Audio codec", "type": "select", "default": "aac",
+      "options": [ { "value": "aac", "label": "AAC" }, { "value": "libopus", "label": "Opus" }, { "value": "flac", "label": "FLAC (lossless)" } ] },
+    { "key": "bitrate", "label": "Bitrate", "type": "string", "default": "192k", "show_if": { "codec": ["aac", "libopus"] } },
+    { "key": "extensions", "label": "File extensions", "type": "string", "default": ".mkv,.mp4,.m4a,.mp3,.flac" }
+  ]
+}

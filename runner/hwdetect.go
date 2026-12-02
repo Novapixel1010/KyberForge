@@ -65,17 +65,33 @@ func DetectHardware(ctx context.Context, reg *plugin.Registry) store.Hardware {
 			}
 		}
 	}
-	for _, e := range reg.All() {
-		ok := true
-		for _, req := range e.Manifest().Requires {
-			ok = ok && has(hw.Binaries, req)
-		}
-		if ok {
-			hw.Plugins = append(hw.Plugins, e.Manifest().ID)
-		}
-	}
+	hw.Plugins, hw.PluginVersions = SupportedPlugins(reg, hw.Binaries)
 	sort.Strings(hw.HWEncoders)
 	return hw
+}
+
+// SupportedPlugins lists registered plugins whose required binaries exist,
+// with their versions. Required binaries not in the probed list are looked up
+// on PATH (repository plugins may need tools beyond ffmpeg/lz4).
+func SupportedPlugins(reg *plugin.Registry, binaries []string) ([]string, map[string]string) {
+	ids := []string{}
+	versions := map[string]string{}
+	for _, e := range reg.All() {
+		m := e.Manifest()
+		ok := true
+		for _, req := range m.Requires {
+			if !has(binaries, req) {
+				if _, err := exec.LookPath(req); err != nil {
+					ok = false
+				}
+			}
+		}
+		if ok {
+			ids = append(ids, m.ID)
+			versions[m.ID] = m.Version
+		}
+	}
+	return ids, versions
 }
 
 func has(l []string, s string) bool {

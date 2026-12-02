@@ -6,6 +6,7 @@ package runner
 import (
 	"errors"
 
+	"github.com/novapixel1010/kyberforge/runner/plugins"
 	"github.com/novapixel1010/kyberforge/runner/probe"
 	"github.com/novapixel1010/kyberforge/store"
 )
@@ -35,6 +36,8 @@ type NodeConfig struct {
 	NodeName       string `json:"node_name"`
 	WorkersEnabled bool   `json:"workers_enabled"`
 	WorkerCount    int    `json:"worker_count"`
+	// Plugins is the set of repository packages the node must have installed.
+	Plugins []plugins.Sync `json:"plugins"`
 }
 
 // Assignment is a leased job sent to a worker.

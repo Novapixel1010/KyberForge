@@ -16,6 +16,7 @@ import (
 
 	"github.com/novapixel1010/kyberforge/runner"
 	"github.com/novapixel1010/kyberforge/runner/plugin"
+	"github.com/novapixel1010/kyberforge/runner/plugins"
 	"github.com/novapixel1010/kyberforge/store"
 )
 
@@ -35,6 +36,7 @@ type Server struct {
 	Sched    *runner.Scheduler
 	Scanner  *runner.Scanner
 	Registry *plugin.Registry
+	Plugins  *plugins.Manager
 	Log      *slog.Logger
 	Hub      *Hub
 	WebFS    fs.FS // may be nil when the frontend wasn't built
@@ -46,6 +48,7 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	s.routesUI(mux)
 	s.routesNode(mux)
+	s.routesRepos(mux)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, map[string]string{"status": "ok"}) })
 	mux.Handle("/", s.frontend())
 	return s.recoverer(s.logRequests(mux))

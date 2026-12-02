@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/novapixel1010/kyberforge/runner/plugin"
+	"github.com/novapixel1010/kyberforge/runner/plugins"
 	"github.com/novapixel1010/kyberforge/runner/probe"
 	"github.com/novapixel1010/kyberforge/store"
 )
@@ -28,6 +29,8 @@ type Scheduler struct {
 	CacheDir string
 	// OnChange is called after any state change visible in the UI.
 	OnChange func()
+	// DesiredPlugins returns repository packages nodes must sync.
+	DesiredPlugins func(ctx context.Context) []plugins.Sync
 
 	wasOnline map[string]bool
 }
@@ -124,7 +127,11 @@ func (s *Scheduler) Heartbeat(ctx context.Context, nodeID, address string, hb He
 		s.logReleased(ctx, released)
 	}
 	s.changed()
-	return &NodeConfig{NodeID: n.ID, NodeName: n.Name, WorkersEnabled: n.WorkersEnabled, WorkerCount: n.WorkerCount}, nil
+	cfg := &NodeConfig{NodeID: n.ID, NodeName: n.Name, WorkersEnabled: n.WorkersEnabled, WorkerCount: n.WorkerCount, Plugins: []plugins.Sync{}}
+	if s.DesiredPlugins != nil {
+		cfg.Plugins = s.DesiredPlugins(ctx)
+	}
+	return cfg, nil
 }
 
 // Claim leases the next eligible job for a worker on nodeID.
@@ -143,7 +150,12 @@ func (s *Scheduler) Claim(ctx context.Context, nodeID, workerID string) (*Assign
 	var ids []string
 	cfgs := map[string]plugin.Config{}
 	for _, ap := range active {
-		id := ap.Exec.Manifest().ID
+		m := ap.Exec.Manifest()
+		id := m.ID
+		// Repository packages must be synced to the node at the installed version.
+		if _, isPkg := ap.Exec.(*plugins.External); isPkg && n.Hardware.PluginVersions[id] != m.Version {
+			continue
+		}
 		if has(n.Hardware.Plugins, id) {
 			ids = append(ids, id)
 			cfgs[id] = ap.Config

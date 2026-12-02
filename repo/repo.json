@@ -1,0 +1,90 @@
+{
+  "name": "KyberForge Official",
+  "description": "Official plugins maintained by the KyberForge project.",
+  "homepage": "https://github.com/novapixel1010/kyberforge",
+  "plugins": [
+    {
+      "id": "audio-loudnorm",
+      "name": "Audio Loudness Normalizer",
+      "version": "1.0.2",
+      "author": "KyberForge",
+      "summary": "EBU R128 loudness normalization so dialogue and explosions play at a consistent volume. Video is copied untouched.",
+      "description": "# Audio Loudness Normalizer\n\nApplies FFmpeg's `loudnorm` filter (EBU R128) to every audio track, so quiet\ndialogue and loud action scenes end up at a consistent perceived volume.\n\n- **Video, subtitles and chapters are copied untouched.** Only audio is re-encoded.\n- Works on movies (`.mkv`, `.mp4`) and music (`.mp3`, `.flac`, `.m4a`).\n- Pick AAC, Opus or lossless FLAC output.\n\n| Use case | Target |\n| --- | --- |\n| Streaming / home theatre | -16 LUFS |\n| EBU broadcast | -23 LUFS |\n",
+      "changelog": "## 1.0.2 - 2026-11-28\n- Keep MP3 and FLAC files in their original codec\n\n## 1.0.1 - 2026-11-03\n- Fix true-peak option being ignored\n\n## 1.0.0 - 2026-10-15\n- Initial release\n",
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0OCA0OCI+PHJlY3Qgd2lkdGg9IjQ4IiBoZWlnaHQ9IjQ4IiByeD0iMTEiIGZpbGw9IiMxZjE2MzYiLz48cGF0aCBkPSJNMTAgMjh2LThNMTYgMzJWMTZNMjIgMzZWMTJNMjggMzBWMThNMzQgMjd2LTZNNDAgMjV2LTIiIHN0cm9rZT0iI2E3OGJmYSIgc3Ryb2tlLXdpZHRoPSIzIiBzdHJva2UtbGluZWNhcD0icm91bmQiLz48L3N2Zz4K",
+      "homepage": "https://github.com/novapixel1010/kyberforge",
+      "download_url": "dist/audio-loudnorm-1.0.2.zip",
+      "sha256": "f96abd2e34fc4ee2e48891fc1de6490cafd538bb104a74ff07ac40437cbbfae6",
+      "size": 2517,
+      "tags": [
+        "audio",
+        "post-process"
+      ],
+      "platforms": [
+        "linux/amd64",
+        "linux/arm64"
+      ],
+      "gpus": [],
+      "requires": [
+        "ffmpeg",
+        "bash"
+      ],
+      "versions": [
+        {
+          "version": "1.0.2",
+          "date": "2026-11-28",
+          "notes": "Keep MP3 and FLAC files in their original codec"
+        },
+        {
+          "version": "1.0.1",
+          "date": "2026-11-03",
+          "notes": "Fix true-peak option being ignored"
+        },
+        {
+          "version": "1.0.0",
+          "date": "2026-10-15",
+          "notes": "Initial release"
+        }
+      ]
+    },
+    {
+      "id": "remux-mp4",
+      "name": "Remux to MP4",
+      "version": "1.1.0",
+      "author": "KyberForge",
+      "summary": "Losslessly repackage MKV/AVI/TS video into MP4 with fast-start for direct play on TVs and browsers.",
+      "description": "# Remux to MP4\n\nRepackages video into an **MP4 container without re-encoding**. Video and audio\nstreams are copied bit-for-bit, so a remux finishes in seconds and loses no quality.\n\nUse it when your players (smart TVs, browsers, phones) direct-play MP4 but\ntranscode MKV.\n\n## What it does\n\n- Copies the first video stream and all audio streams\n- Optionally converts **text** subtitles (SRT/ASS) to `mov_text`\n- Moves the MP4 index to the front (`+faststart`) so streaming starts instantly\n\n## Limitations\n\n- Image-based subtitles (PGS, VobSub) can't be stored in MP4. Choose **Remove** if your files have them.\n- Codecs MP4 can't hold (for example TrueHD audio) make the remux fail with FFmpeg's explicit error in the job log.\n",
+      "changelog": "## 1.1.0 - 2026-11-20\n- Added optional text-subtitle conversion to mov_text\n- Progress reporting from FFmpeg\n\n## 1.0.0 - 2026-10-02\n- Initial release\n",
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0OCA0OCI+PHJlY3Qgd2lkdGg9IjQ4IiBoZWlnaHQ9IjQ4IiByeD0iMTEiIGZpbGw9IiMwZTIyMzMiLz48cmVjdCB4PSI5IiB5PSIxMyIgd2lkdGg9IjE4IiBoZWlnaHQ9IjIyIiByeD0iMyIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjMzhiZGY4IiBzdHJva2Utd2lkdGg9IjMiLz48cGF0aCBkPSJNMzAgMjRoOW0tNC00IDQgNC00IDQiIHN0cm9rZT0iIzM0ZDM5OSIgc3Ryb2tlLXdpZHRoPSIzIiBmaWxsPSJub25lIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48L3N2Zz4K",
+      "homepage": "https://github.com/novapixel1010/kyberforge",
+      "download_url": "dist/remux-mp4-1.1.0.zip",
+      "sha256": "a64fd9c21c2959dbb90dc02df0f09b030d04481163be79f33f864c20c8ebd9aa",
+      "size": 2588,
+      "tags": [
+        "video",
+        "post-process"
+      ],
+      "platforms": [
+        "linux/amd64",
+        "linux/arm64"
+      ],
+      "gpus": [],
+      "requires": [
+        "ffmpeg",
+        "bash"
+      ],
+      "versions": [
+        {
+          "version": "1.1.0",
+          "date": "2026-11-20",
+          "notes": "Added optional text-subtitle conversion to mov_text\nProgress reporting from FFmpeg"
+        },
+        {
+          "version": "1.0.0",
+          "date": "2026-10-02",
+          "notes": "Initial release"
+        }
+      ]
+    }
+  ]
+}

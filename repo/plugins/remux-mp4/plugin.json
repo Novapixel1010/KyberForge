@@ -1,0 +1,20 @@
+{
+  "id": "remux-mp4",
+  "name": "Remux to MP4",
+  "version": "1.1.0",
+  "author": "KyberForge",
+  "summary": "Losslessly repackage MKV/AVI/TS video into MP4 with fast-start for direct play on TVs and browsers.",
+  "tags": ["video", "post-process"],
+  "requires": ["ffmpeg", "bash"],
+  "platforms": ["linux/amd64", "linux/arm64"],
+  "gpus": [],
+  "exec": { "command": ["bash", "run.sh"], "timeout_minutes": 120 },
+  "match": { "extensions": [".mkv", ".avi", ".mov", ".ts", ".m2ts"], "require_video": true },
+  "fields": [
+    { "key": "subtitles", "label": "Subtitles", "type": "select", "default": "drop",
+      "options": [ { "value": "drop", "label": "Remove" }, { "value": "mov_text", "label": "Convert text subtitles to mov_text" } ],
+      "help": "Image subtitles (PGS/VobSub) cannot be stored in MP4 and make the remux fail if kept." },
+    { "key": "faststart", "label": "Move index to the front (fast start)", "type": "bool", "default": true },
+    { "key": "extensions", "label": "File extensions", "type": "string", "default": ".mkv,.avi,.mov,.ts,.m2ts" }
+  ]
+}

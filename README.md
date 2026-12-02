@@ -8,8 +8,9 @@ across any number of worker nodes. It ships as one binary with the web UI embedd
   Intel Quick Sync or NVIDIA NVENC.
 - **Distributed workers.** Remote nodes pair with a one-time token, stream the source file over
   HTTP, process it locally and upload the result. No shared storage is needed.
-- **Plugins.** Every task type implements the `plugin.Executor` interface. FFmpeg is the built-in
-  default, and an `lz4` compress/decompress plugin ships as a second example.
+- **Plugins and a marketplace.** FFmpeg and `lz4` are built in. More plugins can be installed
+  from repositories (`repo.json` indexes). The official repository is pre-seeded, you can add
+  your own, and installed plugins sync to every worker node automatically.
 - **Failures stay visible.** Every failure carries an explicit reason and captured stderr.
   Files that FFprobe can't read appear on the dashboard. Jobs held by a dead node return to the
   queue automatically when their lease expires.
@@ -117,8 +118,17 @@ docker run -d --name kf-node --restart unless-stopped \
   nodes skip them.
 - **Settings → Workers.** The one place to switch workers on or off and set the worker count
   for each node. Newly linked nodes appear automatically.
-- **Settings → Plugins.** Install, enable or disable plugins, set their priority, and edit
-  their settings in forms generated from each plugin's schema.
+- **Settings → Plugins.** Installed plugins, each with an enable toggle, priority, settings form
+  (generated from the plugin's schema), update button and per-node sync status.
+  **Install Plugin from Repo** opens the marketplace:
+  - a repository selector and a **Refresh Repositories** button that shows any HTTP or parse
+    error as written
+  - **Manage Repositories**: add a custom `repo.json` URL, see each repository's status and
+    last-synced time, and remove repositories
+  - live search and tag filters
+  - plugin cards with **Install / Update / Installed** and an **Info** drawer showing the
+    description, changelog, version history, supported platforms and GPUs, and the source
+    links
 - **Settings → Nodes.** The onboarding flow, plus cards for each linked node: online status,
   hardware (CPU, RAM, GPUs, FFmpeg hardware encoders), worker usage, and the re-pair and unlink
   actions.
@@ -128,10 +138,13 @@ docker run -d --name kf-node --restart unless-stopped \
 
 ```
 cmd/kyberforge/      entrypoint: `serve` (coordinator + built-in node), `node`, `version`
+cmd/kf-repo/         builds a plugin repository (repo.json + checksummed zips)
+repo/                the official plugin repository
 internal/version/    build metadata injected via -ldflags
 store/               SQLite (pure-Go, no cgo) with embedded, versioned migrations
 runner/              scheduler (leases, heartbeats, recovery), FFprobe scanner, worker agent
   plugin/            Executor interface, schema, registry
+  plugins/           marketplace: repo.json fetch, verified install, exec runner, node sync
     ffmpeg/          built-in transcoder
     lz4/             example non-media plugin
   probe/ proc/       ffprobe wrapper, stderr capture
@@ -157,7 +170,23 @@ docker/              entrypoint (PUID/PGID/TZ/GPU groups → gosu)
    `max_attempts` it fails the job.
 7. A node that restarts releases the jobs it held as soon as it sends its first heartbeat.
 
-**Adding a plugin.** Implement the interface below, register it in `cmd/kyberforge/main.go`,
+**Repository plugins** are exec-based packages: a `plugin.json` manifest plus an entrypoint that
+reports progress on stdout. Installs are checksum-verified and extracted with Zip Slip
+protection. See [`repo/README.md`](repo/README.md) for the package format, protocol and the
+`kf-repo` tool that builds a repository.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /api/repos` | list repositories and their sync status |
+| `POST /api/repos` `{url}` | add a repository; it is fetched immediately and the result includes any error |
+| `DELETE /api/repos/{id}` | remove a custom repository |
+| `POST /api/repos/refresh` `{id?}` | refresh one or all repositories; returns the error for each |
+| `GET /api/repos/plugins` | the catalogue across repositories, with installed/update state |
+| `POST /api/plugins/install` `{repo_id, plugin_id}` | install or update |
+
+The same paths are also served under `/api/v1/`.
+
+**Built-in plugins.** Implement the interface below, register it in `cmd/kyberforge/main.go`,
 and list the binaries it needs in `Manifest().Requires`. The queue, node protocol and UI need
 no changes. Nodes only claim jobs for plugins whose binaries they have.
 
@@ -181,6 +210,7 @@ type Executor interface {
 | `KF_NODE_NAME` | hostname | node display name |
 | `KF_SERVER_URL`, `KF_PAIR_TOKEN` | — | node mode: coordinator URL and one-time pairing token |
 | `KF_LOG_LEVEL` / `KF_LOG_FORMAT` | `info` / `text` | `log/slog` level; `json` for structured output |
+| `KF_DEFAULT_REPO` | official repo URL | default plugin repository (`/config/plugins` holds installed packages) |
 | `KF_FFMPEG`, `KF_FFPROBE` | from `PATH` | override binary paths |
 | `PUID`, `PGID`, `TZ` | `1000`, `1000`, `Etc/UTC` | container user and timezone |
 

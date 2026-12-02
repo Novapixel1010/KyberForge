@@ -41,6 +41,7 @@ func (p *Plugin) Manifest() plugin.Manifest {
 		Author:      "KyberForge",
 		Builtin:     true,
 		Requires:    []string{"lz4"},
+		Tags:        []string{"compression"},
 		Fields: []plugin.Field{
 			{Key: "mode", Label: "Mode", Type: plugin.FieldSelect, Default: "compress",
 				Options: []plugin.Option{{Value: "compress", Label: "Compress"}, {Value: "decompress", Label: "Decompress (.lz4)"}}},
