@@ -45,6 +45,7 @@ func (p *Plugin) Manifest() plugin.Manifest {
 		Builtin:     true,
 		Default:     true,
 		Requires:    []string{"ffmpeg", "ffprobe"},
+		Tags:        []string{"video", "transcode"},
 		Fields: []plugin.Field{
 			{Key: "target_codec", Label: "Video codec", Type: plugin.FieldSelect, Default: "hevc", Group: "Video",
 				Options: []plugin.Option{{Value: "hevc", Label: "HEVC / H.265"}, {Value: "h264", Label: "H.264 / AVC"}, {Value: "av1", Label: "AV1"}}},

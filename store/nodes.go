@@ -20,6 +20,10 @@ type Hardware struct {
 	HWEncoders    []string `json:"hw_encoders"`
 	Binaries      []string `json:"binaries"`
 	Plugins       []string `json:"plugins"`
+	// PluginVersions maps repository plugin ids to the version synced on the node.
+	PluginVersions map[string]string `json:"plugin_versions,omitempty"`
+	// PluginErrors explains why a plugin could not be synced or loaded on the node.
+	PluginErrors map[string]string `json:"plugin_errors,omitempty"`
 }
 
 // Node is a worker node (local or remote).

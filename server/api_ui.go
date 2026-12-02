@@ -5,10 +5,12 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"github.com/novapixel1010/kyberforge/internal/version"
 	"github.com/novapixel1010/kyberforge/runner"
 	"github.com/novapixel1010/kyberforge/runner/plugin"
+	"github.com/novapixel1010/kyberforge/runner/plugins"
 	"github.com/novapixel1010/kyberforge/store"
 )
 
@@ -507,48 +510,119 @@ func (s *Server) handleGetPairing(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, resp)
 }
 
-// PluginView combines manifest, persisted state and node support.
+// PluginView combines manifest, persisted state, package info and node support.
 type PluginView struct {
 	plugin.Manifest
-	Installed   bool          `json:"installed"`
-	Enabled     bool          `json:"enabled"`
-	Priority    int           `json:"priority"`
-	Config      plugin.Config `json:"config"`
-	SupportedBy []string      `json:"supported_by"`
-	QueuedJobs  int           `json:"queued_jobs"`
+	Installed     bool              `json:"installed"`
+	Enabled       bool              `json:"enabled"`
+	Priority      int               `json:"priority"`
+	Config        plugin.Config     `json:"config"`
+	Source        string            `json:"source"`
+	RepoID        int64             `json:"repo_id"`
+	InstalledTS   int64             `json:"installed_ts"`
+	LoadError     string            `json:"load_error"`
+	UpdateVersion string            `json:"update_version"`
+	SupportedBy   []string          `json:"supported_by"`
+	PendingNodes  []string          `json:"pending_nodes"`
+	NodeErrors    map[string]string `json:"node_errors"`
+	QueuedJobs    int               `json:"queued_jobs"`
 }
 
 func (s *Server) handleListPlugins(w http.ResponseWriter, r *http.Request) {
-	states, err := s.Store.ListPluginStates(r.Context())
+	ctx := r.Context()
+	states, err := s.Store.ListPluginStates(ctx)
 	if err != nil {
 		s.writeStoreError(w, err)
 		return
 	}
-	nodes, _ := s.Store.ListNodes(r.Context())
-	queued, _ := s.Store.ListJobs(r.Context(), []string{store.JobQueued}, 100000, false)
-	out := []PluginView{}
+	nodes, _ := s.Store.ListNodes(ctx)
+	queued, _ := s.Store.ListJobs(ctx, []string{store.JobQueued}, 100000, false)
+	updates := map[string]string{}
+	icons := map[string]string{}
+	if cat, err := s.Plugins.Catalog(ctx); err == nil {
+		for _, c := range cat {
+			if c.Icon != "" && (icons[c.ID] == "" || c.RepoID == c.InstalledFrom) {
+				icons[c.ID] = c.Icon
+			}
+			if c.State == "update" && plugins.CompareVersions(c.Version, updates[c.ID]) > 0 {
+				updates[c.ID] = c.Version
+			}
+		}
+	}
+	manifests := map[string]plugin.Manifest{}
 	for _, e := range s.Registry.All() {
-		m := e.Manifest()
-		v := PluginView{Manifest: m, Config: plugin.Resolve(m, nil), SupportedBy: []string{}}
-		if st, ok := states[m.ID]; ok {
+		manifests[e.Manifest().ID] = e.Manifest()
+	}
+	for id, st := range states {
+		if _, ok := manifests[id]; !ok && st.Source == store.SourceRepo {
+			manifests[id] = pluginFromState(st)
+		}
+	}
+	out := []PluginView{}
+	for id, m := range manifests {
+		v := PluginView{Manifest: m, Config: plugin.Resolve(m, nil), Source: store.SourceBuiltin, SupportedBy: []string{}, PendingNodes: []string{},
+			NodeErrors: map[string]string{}, UpdateVersion: updates[id]}
+		if st, ok := states[id]; ok {
 			v.Installed, v.Enabled, v.Priority = st.Installed, st.Enabled, st.Priority
 			v.Config = plugin.Resolve(m, st.Config)
+			v.Source, v.RepoID, v.InstalledTS, v.LoadError = st.Source, st.RepoID, st.InstalledTS, st.LoadError
+		}
+		if v.Icon == "" {
+			v.Icon = icons[id]
 		}
 		for _, n := range nodes {
+			if msg := n.Hardware.PluginErrors[id]; msg != "" {
+				v.NodeErrors[n.Name] = msg
+			}
+			supported := false
 			for _, p := range n.Hardware.Plugins {
-				if p == m.ID {
-					v.SupportedBy = append(v.SupportedBy, n.Name)
-				}
+				supported = supported || p == id
+			}
+			if supported && (v.Source != store.SourceRepo || n.Hardware.PluginVersions[id] == m.Version) {
+				v.SupportedBy = append(v.SupportedBy, n.Name)
+			} else if v.Source == store.SourceRepo && v.Installed && n.Online && v.NodeErrors[n.Name] == "" {
+				v.PendingNodes = append(v.PendingNodes, n.Name)
 			}
 		}
 		for _, j := range queued {
-			if j.PluginID == m.ID {
+			if j.PluginID == id {
 				v.QueuedJobs++
 			}
 		}
 		out = append(out, v)
 	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Installed != out[j].Installed {
+			return out[i].Installed
+		}
+		if out[i].Priority != out[j].Priority {
+			return out[i].Priority < out[j].Priority
+		}
+		return out[i].ID < out[j].ID
+	})
 	writeJSON(w, 200, out)
+}
+
+func (s *Server) handleInstallPlugin(install bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		var err error
+		if install {
+			_, err = s.Plugins.Install(r.Context(), 0, id)
+		} else {
+			err = s.Plugins.Uninstall(r.Context(), id)
+		}
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				writeError(w, 404, "plugin "+id+" is not installed")
+				return
+			}
+			writeError(w, 400, err.Error())
+			return
+		}
+		s.Hub.Notify()
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	}
 }
 
 func (s *Server) pluginState(ctx context.Context, id string) (*store.PluginState, plugin.Executor, error) {
@@ -562,25 +636,6 @@ func (s *Server) pluginState(ctx context.Context, id string) (*store.PluginState
 		err = nil
 	}
 	return st, e, err
-}
-
-func (s *Server) handleInstallPlugin(install bool) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		st, e, err := s.pluginState(r.Context(), r.PathValue("id"))
-		if err != nil {
-			s.writeStoreError(w, err)
-			return
-		}
-		st.Installed = install
-		st.Enabled = install
-		if err := s.Store.SavePluginState(r.Context(), st); err != nil {
-			s.writeStoreError(w, err)
-			return
-		}
-		s.Log.Info("plugin install state changed", "plugin", e.Manifest().ID, "installed", install)
-		s.Hub.Notify()
-		writeJSON(w, 200, st)
-	}
 }
 
 func (s *Server) handlePatchPlugin(w http.ResponseWriter, r *http.Request) {

@@ -271,5 +271,23 @@ func (r *RemoteCoordinator) Deliver(ctx context.Context, a *Assignment, res *plu
 	return checkResp(resp)
 }
 
+// FetchPlugin streams a repository plugin archive from the coordinator.
+func (r *RemoteCoordinator) FetchPlugin(ctx context.Context, id string, w io.Writer) error {
+	req, err := r.newReq(ctx, http.MethodGet, "/api/v1/node/plugins/"+url.PathEscape(id)+"/archive", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if err := checkResp(resp); err != nil {
+		return err
+	}
+	_, err = io.Copy(w, io.LimitReader(resp.Body, 200<<20))
+	return err
+}
+
 // IsUnauthorized reports whether err means the node must re-pair.
 func IsUnauthorized(err error) bool { return errors.Is(err, ErrUnauthorized) }

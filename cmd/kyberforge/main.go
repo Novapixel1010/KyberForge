@@ -25,6 +25,7 @@ import (
 	"github.com/novapixel1010/kyberforge/runner/plugin"
 	"github.com/novapixel1010/kyberforge/runner/plugin/ffmpeg"
 	"github.com/novapixel1010/kyberforge/runner/plugin/lz4"
+	"github.com/novapixel1010/kyberforge/runner/plugins"
 	"github.com/novapixel1010/kyberforge/runner/probe"
 	"github.com/novapixel1010/kyberforge/server"
 	"github.com/novapixel1010/kyberforge/store"
@@ -99,6 +100,7 @@ func runServe(ctx context.Context, log *slog.Logger, args []string) error {
 	cacheDir := fs.String("cache", env("KF_CACHE_DIR", "/tmp/unmanic"), "scratch directory for transcodes (KF_CACHE_DIR)")
 	publicURL := fs.String("public-url", env("KF_PUBLIC_URL", ""), "URL remote nodes use to reach this server (KF_PUBLIC_URL)")
 	nodeName := fs.String("node-name", env("KF_NODE_NAME", ""), "name of the built-in worker node (KF_NODE_NAME)")
+	defaultRepo := fs.String("default-repo", env("KF_DEFAULT_REPO", plugins.DefaultRepoURL), "official plugin repository URL (KF_DEFAULT_REPO)")
 	image := fs.String("image", env("KF_IMAGE", "ghcr.io/novapixel1010/kyberforge:latest"), "image used in onboarding snippets (KF_IMAGE)")
 	_ = fs.Parse(args)
 
@@ -121,6 +123,12 @@ func runServe(ctx context.Context, log *slog.Logger, args []string) error {
 	if err := sched.EnsureDefaults(ctx); err != nil {
 		return fmt.Errorf("install default plugins: %w", err)
 	}
+	pm := &plugins.Manager{Store: st, Registry: reg, Dir: filepath.Join(*dataDir, "plugins"), Log: log.With("component", "plugins"),
+		DefaultRepo: *defaultRepo, OnChange: hub.Notify}
+	if err := pm.Init(ctx); err != nil {
+		return fmt.Errorf("plugin manager: %w", err)
+	}
+	sched.DesiredPlugins = pm.Desired
 	if *nodeName == "" {
 		*nodeName, _ = os.Hostname()
 	}
@@ -134,7 +142,7 @@ func runServe(ctx context.Context, log *slog.Logger, args []string) error {
 	scanner := &runner.Scanner{Sched: sched, Log: log.With("component", "scanner")}
 	srv := &server.Server{
 		Cfg:   server.Config{Addr: *addr, DataDir: *dataDir, CacheDir: *cacheDir, PublicURL: *publicURL, Image: *image},
-		Store: st, Sched: sched, Scanner: scanner, Registry: reg, Log: log.With("component", "http"), Hub: hub,
+		Store: st, Sched: sched, Scanner: scanner, Registry: reg, Plugins: pm, Log: log.With("component", "http"), Hub: hub,
 		WebFS: web.FS(), Started: time.Now(),
 	}
 	if srv.WebFS == nil {
@@ -223,7 +231,8 @@ func runNode(ctx context.Context, log *slog.Logger, args []string) error {
 	}
 	log.Info("starting KyberForge node", "version", v.Version, "server", creds.ServerURL, "node", creds.NodeName, "id", creds.NodeID)
 	rc := &runner.RemoteCoordinator{BaseURL: creds.ServerURL, Key: creds.NodeKey, Client: newHTTPClient()}
-	agent := &runner.Agent{Coord: rc, Registry: reg, CacheDir: *cacheDir, Version: v.Version, Log: log.With("component", "agent", "node", creds.NodeName)}
+	agent := &runner.Agent{Coord: rc, Registry: reg, CacheDir: *cacheDir, Version: v.Version, Log: log.With("component", "agent", "node", creds.NodeName),
+		Sync: &plugins.NodeSync{Dir: filepath.Join(*dataDir, "plugins"), Registry: reg, Log: log.With("component", "plugin-sync"), Fetch: rc.FetchPlugin}}
 	if err := agent.Run(ctx); err != nil {
 		if runner.IsUnauthorized(err) {
 			return fmt.Errorf("%w — re-pair from Settings → Nodes and restart with the new KF_PAIR_TOKEN", err)
