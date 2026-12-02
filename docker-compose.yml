@@ -1,0 +1,30 @@
+# KyberForge coordinator (web UI + scheduler + built-in worker node).
+#
+#   docker compose up -d                    # Intel/AMD (VAAPI / QSV) or CPU
+#   docker compose -f docker-compose.yml -f docker-compose.nvidia.yml up -d   # NVIDIA NVENC
+#
+services:
+  kyberforge:
+    image: ghcr.io/novapixel1010/kyberforge:latest
+    build:
+      context: .
+      args:
+        VERSION: ${KF_VERSION:-dev}
+    container_name: kyberforge
+    hostname: kyberforge                 # name of the built-in worker node in the UI
+    restart: unless-stopped
+    ports:
+      - "8888:8888"
+    environment:
+      - PUID=1001
+      - PGID=1001
+      - TZ=America/Denver
+      # - KF_PUBLIC_URL=http://192.168.1.10:8888   # URL remote nodes use in onboarding snippets
+      # - KF_LOG_FORMAT=json
+    volumes:
+      - ./config:/config                 # SQLite DB, node keys, plugin configs
+      - /tmp/unmanic:/tmp/unmanic        # transcode scratch cache
+      - /path/to/library:/media/files    # source / watch folder
+      - /path/to/finished:/media/movies  # finished output folder
+    devices:
+      - /dev/dri:/dev/dri                # Intel/AMD GPU (remove this line on hosts without /dev/dri)

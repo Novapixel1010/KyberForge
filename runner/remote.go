@@ -1,0 +1,275 @@
+package runner
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/novapixel1010/kyberforge/runner/plugin"
+	"github.com/novapixel1010/kyberforge/store"
+)
+
+// NodeCredentials are persisted by a remote node after pairing.
+type NodeCredentials struct {
+	ServerURL string `json:"server_url"`
+	NodeID    string `json:"node_id"`
+	NodeName  string `json:"node_name"`
+	NodeKey   string `json:"node_key"`
+	PairedAt  string `json:"paired_at"`
+}
+
+// LoadCredentials reads credentials from path.
+func LoadCredentials(path string) (*NodeCredentials, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var c NodeCredentials
+	if err := json.Unmarshal(b, &c); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	return &c, nil
+}
+
+// Save writes credentials with owner-only permissions.
+func (c *NodeCredentials) Save(path string) error {
+	b, _ := json.MarshalIndent(c, "", "  ")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, b, 0o600)
+}
+
+// PairRequest is sent by a new node during onboarding.
+type PairRequest struct {
+	Token    string          `json:"token"`
+	Name     string          `json:"name"`
+	Version  string          `json:"version"`
+	Hardware *store.Hardware `json:"hardware"`
+}
+
+// PairResponse returns the node's identity and secret key.
+type PairResponse struct {
+	NodeID   string `json:"node_id"`
+	NodeName string `json:"node_name"`
+	NodeKey  string `json:"node_key"`
+}
+
+// Pair performs the onboarding handshake with a coordinator.
+func Pair(ctx context.Context, serverURL string, req PairRequest) (*PairResponse, error) {
+	rc := &RemoteCoordinator{BaseURL: serverURL, Client: &http.Client{Timeout: 30 * time.Second}}
+	var resp PairResponse
+	if err := rc.doJSON(ctx, http.MethodPost, "/api/v1/node/pair", req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+// RemoteCoordinator talks to the coordinator over HTTP.
+type RemoteCoordinator struct {
+	BaseURL string
+	Key     string
+	Client  *http.Client // used for small JSON calls
+}
+
+func (r *RemoteCoordinator) url(p string) string { return strings.TrimRight(r.BaseURL, "/") + p }
+
+func (r *RemoteCoordinator) newReq(ctx context.Context, method, path string, body io.Reader) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, method, r.url(path), body)
+	if err != nil {
+		return nil, err
+	}
+	if r.Key != "" {
+		req.Header.Set("Authorization", "Bearer "+r.Key)
+	}
+	return req, nil
+}
+
+func checkResp(resp *http.Response) error {
+	if resp.StatusCode < 300 {
+		return nil
+	}
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	var e struct {
+		Error string `json:"error"`
+	}
+	msg := strings.TrimSpace(string(b))
+	if json.Unmarshal(b, &e) == nil && e.Error != "" {
+		msg = e.Error
+	}
+	switch resp.StatusCode {
+	case http.StatusUnauthorized:
+		return fmt.Errorf("%w: %s", ErrUnauthorized, msg)
+	case http.StatusConflict:
+		return fmt.Errorf("%w: %s", store.ErrLeaseLost, msg)
+	}
+	return fmt.Errorf("coordinator returned %s: %s", resp.Status, msg)
+}
+
+func (r *RemoteCoordinator) doJSON(ctx context.Context, method, path string, in, out any) error {
+	var body io.Reader
+	if in != nil {
+		b, err := json.Marshal(in)
+		if err != nil {
+			return err
+		}
+		body = bytes.NewReader(b)
+	}
+	req, err := r.newReq(ctx, method, path, body)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := r.Client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if err := checkResp(resp); err != nil {
+		return err
+	}
+	if out == nil || resp.StatusCode == http.StatusNoContent {
+		return nil
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+// Heartbeat implements Coordinator.
+func (r *RemoteCoordinator) Heartbeat(ctx context.Context, hb Heartbeat) (*NodeConfig, error) {
+	var cfg NodeConfig
+	return &cfg, r.doJSON(ctx, http.MethodPost, "/api/v1/node/heartbeat", hb, &cfg)
+}
+
+// Claim implements Coordinator.
+func (r *RemoteCoordinator) Claim(ctx context.Context, workerID string) (*Assignment, error) {
+	var a Assignment
+	if err := r.doJSON(ctx, http.MethodPost, "/api/v1/node/claim", map[string]string{"worker_id": workerID}, &a); err != nil {
+		return nil, err
+	}
+	if a.JobID == 0 {
+		return nil, nil
+	}
+	return &a, nil
+}
+
+// Progress implements Coordinator.
+func (r *RemoteCoordinator) Progress(ctx context.Context, jobID int64, p ProgressReport) (bool, error) {
+	var out struct {
+		Cancel bool `json:"cancel"`
+	}
+	err := r.doJSON(ctx, http.MethodPost, fmt.Sprintf("/api/v1/node/jobs/%d/progress", jobID), p, &out)
+	return out.Cancel, err
+}
+
+// Fail implements Coordinator.
+func (r *RemoteCoordinator) Fail(ctx context.Context, jobID int64, f FailReport) error {
+	return r.doJSON(ctx, http.MethodPost, fmt.Sprintf("/api/v1/node/jobs/%d/fail", jobID), f, nil)
+}
+
+type progressReader struct {
+	r     io.Reader
+	n     int64
+	total int64
+	rep   plugin.Reporter
+}
+
+func (p *progressReader) Read(b []byte) (int, error) {
+	n, err := p.r.Read(b)
+	p.n += int64(n)
+	if p.total > 0 {
+		p.rep.Progress(float64(p.n) / float64(p.total))
+	}
+	return n, err
+}
+
+// FetchSource downloads the input file into dir.
+func (r *RemoteCoordinator) FetchSource(ctx context.Context, a *Assignment, dir string, rep plugin.Reporter) (string, error) {
+	rep.Stage("downloading")
+	req, err := r.newReq(ctx, http.MethodGet, fmt.Sprintf("/api/v1/node/jobs/%d/source", a.JobID), nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := http.DefaultClient.Do(req) // no overall timeout: files can be large
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if err := checkResp(resp); err != nil {
+		return "", err
+	}
+	// Keep the original file name (plugins derive output names from it) but in
+	// a sub-directory so outputs written to the work dir never collide.
+	inDir := filepath.Join(dir, "input")
+	if err := os.MkdirAll(inDir, 0o755); err != nil {
+		return "", err
+	}
+	dst := filepath.Join(inDir, filepath.Base(a.RelPath))
+	f, err := os.Create(dst)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	total := resp.ContentLength
+	if total <= 0 {
+		total = a.Size
+	}
+	n, err := io.Copy(f, &progressReader{r: resp.Body, total: total, rep: rep})
+	if err != nil {
+		return "", fmt.Errorf("download interrupted after %d bytes: %w", n, err)
+	}
+	if total > 0 && n != total {
+		return "", fmt.Errorf("download truncated: got %d of %d bytes", n, total)
+	}
+	rep.Log("info", fmt.Sprintf("downloaded source (%d bytes)", n))
+	return dst, nil
+}
+
+// Deliver uploads the result to the coordinator, which moves it into the library.
+func (r *RemoteCoordinator) Deliver(ctx context.Context, a *Assignment, res *plugin.Result, rep plugin.Reporter) error {
+	q := url.Values{}
+	q.Set("name", res.OutputName)
+	q.Set("note", res.Note)
+	q.Set("skipped", strconv.FormatBool(res.Skipped))
+	path := fmt.Sprintf("/api/v1/node/jobs/%d/result?%s", a.JobID, q.Encode())
+	var body io.Reader = http.NoBody
+	var size int64
+	if !res.Skipped {
+		f, err := os.Open(res.OutputPath)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		st, err := f.Stat()
+		if err != nil {
+			return err
+		}
+		size = st.Size()
+		rep.Stage("uploading")
+		body = &progressReader{r: f, total: size, rep: rep}
+	}
+	req, err := r.newReq(ctx, http.MethodPut, path, body)
+	if err != nil {
+		return err
+	}
+	req.ContentLength = size
+	req.Header.Set("Content-Type", "application/octet-stream")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	return checkResp(resp)
+}
+
+// IsUnauthorized reports whether err means the node must re-pair.
+func IsUnauthorized(err error) bool { return errors.Is(err, ErrUnauthorized) }
