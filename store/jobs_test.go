@@ -100,3 +100,25 @@ func TestHighResRules(t *testing.T) {
 		t.Error("node restriction wrong")
 	}
 }
+
+func TestFFmpegCodecMigrationPinsExistingInstalls(t *testing.T) {
+	ctx := context.Background()
+	s := testStore(t)
+	// Simulate a pre-0003 row without target_codec, then re-run the migration statement.
+	s.db.ExecContext(ctx, `INSERT INTO plugins(id, installed, enabled, priority, config, updated_ts) VALUES ('ffmpeg', 1, 1, 100, '{"quality":30}', 0)`)
+	body, _ := migrationFS.ReadFile("migration/0003_ffmpeg_codec_default.sql")
+	if _, err := s.db.ExecContext(ctx, string(body)); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := s.GetPluginState(ctx, "ffmpeg")
+	if st.Config["target_codec"] != "hevc" || st.Config["quality"] != float64(30) {
+		t.Fatalf("config not pinned: %v", st.Config)
+	}
+	// A user who already chose a codec keeps it.
+	s.db.ExecContext(ctx, `UPDATE plugins SET config = '{"target_codec":"h264"}' WHERE id = 'ffmpeg'`)
+	s.db.ExecContext(ctx, string(body))
+	st, _ = s.GetPluginState(ctx, "ffmpeg")
+	if st.Config["target_codec"] != "h264" {
+		t.Fatalf("explicit choice overwritten: %v", st.Config)
+	}
+}

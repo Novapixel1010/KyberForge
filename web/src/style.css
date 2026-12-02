@@ -509,3 +509,6 @@ pre.code.tall { max-height: 380px; }
 .build-log { max-height: 340px; min-height: 120px; color: #cbd5e1; }
 @media (max-width: 800px) { .build-banner { flex-direction: column; align-items: stretch; } .opt-list { columns: 1; } }
 .modal-scroll .seg button { text-transform: none; }
+.field-note { display: flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; color: #7dd3fc;
+  padding: 5px 10px; border-radius: 8px; background: rgba(56, 189, 248, 0.08); border: 1px solid rgba(56, 189, 248, 0.3); width: fit-content; }
+.field-note code { background: none; border: 0; padding: 0; color: #e0f2fe; font-size: 12.5px; }

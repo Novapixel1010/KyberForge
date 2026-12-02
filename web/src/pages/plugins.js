@@ -103,8 +103,10 @@ export function mount(el) {
     let input;
     if (f.type === "select") input = `<select name="${esc(f.key)}">${(f.options || []).map((o) => `<option value="${esc(o.value)}" ${o.value === val ? "selected" : ""}>${esc(o.label)}</option>`).join("")}</select>`;
     else if (f.type === "int") input = `<input type="number" name="${esc(f.key)}" value="${esc(val)}" ${f.min != null ? `min="${f.min}"` : ""} ${f.max != null ? `max="${f.max}"` : ""}/>`;
-    else input = `<input name="${esc(f.key)}" value="${esc(val)}" spellcheck="false"/>`;
-    return `<label class="field"${show}><span>${esc(f.label)}</span>${input}${help}</label>`;
+    else input = `<input name="${esc(f.key)}" value="${esc(val)}" spellcheck="false"${f.placeholder ? ` placeholder="${esc(f.placeholder)}"` : ""}/>`;
+    // Live, read-only line directly beneath the input (e.g. "Encoder: libsvtav1").
+    const note = f.note ? `<div class="field-note" data-note='${esc(JSON.stringify(f.note))}' aria-live="polite"></div>` : "";
+    return `<label class="field"${show}><span>${esc(f.label)}</span>${input}${note}${help}</label>`;
   }
   function formHTML(p) {
     if (!p.fields.length) return `<div class="plugin-form muted small">This plugin has no settings.</div>`;
@@ -330,8 +332,13 @@ export function mount(el) {
 
   function applyShowIf(form) {
     const vals = Object.fromEntries(new FormData(form));
-    form.querySelectorAll("[data-show-if]").forEach((n) => {
-      n.hidden = !Object.entries(JSON.parse(n.dataset.showIf)).every(([k, allowed]) => allowed.includes(vals[k]));
+    const matches = (cond) => !cond || Object.entries(cond).every(([k, allowed]) => allowed.includes(vals[k]));
+    form.querySelectorAll("[data-show-if]").forEach((n) => { n.hidden = !matches(JSON.parse(n.dataset.showIf)); });
+    form.querySelectorAll("[data-note]").forEach((n) => {
+      const note = JSON.parse(n.dataset.note);
+      const from = vals[note.from];
+      n.hidden = !matches(note.show_if) || from == null;
+      n.innerHTML = `${esc(note.label)}: <code>${esc(note.map?.[from] ?? from)}</code>`;
     });
   }
 

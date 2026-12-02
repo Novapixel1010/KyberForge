@@ -37,12 +37,25 @@ type Field struct {
 	Type    FieldType `json:"type"`
 	Default any       `json:"default"`
 	Help    string    `json:"help,omitempty"`
-	Options []Option  `json:"options,omitempty"`
-	Min     *int      `json:"min,omitempty"`
-	Max     *int      `json:"max,omitempty"`
-	Group   string    `json:"group,omitempty"`
+	// Placeholder is example text shown inside an empty input.
+	Placeholder string   `json:"placeholder,omitempty"`
+	Options     []Option `json:"options,omitempty"`
+	Min         *int     `json:"min,omitempty"`
+	Max         *int     `json:"max,omitempty"`
+	Group       string   `json:"group,omitempty"`
 	// ShowIf hides the field unless another field has one of the listed values.
 	ShowIf map[string][]string `json:"show_if,omitempty"`
+	// Note renders a live, read-only line directly beneath the input,
+	// e.g. "Encoder: libsvtav1", derived from the current form values.
+	Note *FieldNote `json:"note,omitempty"`
+}
+
+// FieldNote is a computed hint shown under a field: "<Label>: <Map[value of From]>".
+type FieldNote struct {
+	Label  string              `json:"label"`
+	From   string              `json:"from"`              // field whose current value selects the text
+	Map    map[string]string   `json:"map"`               // value of From -> text (falls back to the raw value)
+	ShowIf map[string][]string `json:"show_if,omitempty"` // only show the note under these conditions
 }
 
 // Manifest describes a plugin.
