@@ -24,12 +24,24 @@ COPY --from=web /src/web/dist ./web/dist
 ARG VERSION=dev
 ARG COMMIT=unknown
 ARG BUILD_DATE=unknown
-RUN CGO_ENABLED=0 go build -trimpath -buildvcs=false \
-      -ldflags "-s -w \
-        -X github.com/novapixel1010/kyberforge/internal/version.Version=${VERSION} \
-        -X github.com/novapixel1010/kyberforge/internal/version.Commit=${COMMIT} \
-        -X github.com/novapixel1010/kyberforge/internal/version.BuildDate=${BUILD_DATE}" \
-      -o /out/kyberforge ./cmd/kyberforge
+# Compiled plugin modules (xcaddy-style). Empty = the standard build
+# (cmd/kyberforge: core + ffmpeg). Otherwise a space-separated list of
+# module[@version] passed to kfbuild as --with flags, e.g.
+#   --build-arg KF_MODULES="github.com/novapixel1010/kyberforge/runner/plugin/ffmpeg github.com/novapixel1010/kyberforge/runner/plugin/lz4"
+ARG KF_MODULES=""
+RUN set -e; \
+    if [ -z "$KF_MODULES" ]; then \
+      CGO_ENABLED=0 go build -trimpath -buildvcs=false \
+        -ldflags "-s -w \
+          -X github.com/novapixel1010/kyberforge/internal/version.Version=${VERSION} \
+          -X github.com/novapixel1010/kyberforge/internal/version.Commit=${COMMIT} \
+          -X github.com/novapixel1010/kyberforge/internal/version.BuildDate=${BUILD_DATE}" \
+        -o /out/kyberforge ./cmd/kyberforge; \
+    else \
+      set --; for m in $KF_MODULES; do set -- "$@" --with "$m"; done; \
+      go run ./cmd/kfbuild build --core-dir /src --version "${VERSION}+custom" --output /out/kyberforge "$@"; \
+    fi; \
+    /out/kyberforge list-modules
 
 # ---------- 3. runtime ----------
 # Ubuntu 24.04's FFmpeg 6.1 is built with VAAPI, Intel QSV (oneVPL) and NVENC
@@ -74,6 +86,9 @@ RUN set -eux; \
     lz4 --version
 
 COPY --from=build /out/kyberforge /usr/local/bin/kyberforge
+# UI as plain files too: custom binaries built from the module proxy with the
+# kfbuild builder pattern don't embed it and fall back to KF_WEB_DIR.
+COPY --from=web /src/web/dist /usr/share/kyberforge/web
 COPY docker/entrypoint.sh /entrypoint.sh
 RUN chmod 0755 /entrypoint.sh /usr/local/bin/kyberforge
 

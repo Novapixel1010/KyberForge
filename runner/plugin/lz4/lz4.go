@@ -25,6 +25,8 @@ const ID = "lz4"
 // Binary is the lz4 executable name or path.
 var Binary = "lz4"
 
+func init() { plugin.RegisterModule(New()) }
+
 // Plugin compresses/decompresses with lz4.
 type Plugin struct{}
 

@@ -105,7 +105,7 @@ func TestFetchIndexErrors(t *testing.T) {
 	})
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
-	want := map[string]string{"/404": "HTTP 404", "/html": "returned HTML", "/bad": "line 3", "/noplugins": `no "plugins"`}
+	want := map[string]string{"/404": "HTTP 404", "/html": "returned HTML", "/bad": "line 3", "/noplugins": `neither a "plugins" nor a "modules"`}
 	for path, substr := range want {
 		_, _, err := FetchIndex(context.Background(), srv.Client(), srv.URL+path)
 		if err == nil || !strings.Contains(err.Error(), substr) {

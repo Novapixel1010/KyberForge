@@ -242,6 +242,34 @@ func Validate(m Manifest, stored map[string]any) error {
 	return nil
 }
 
+// Compiled plugin modules register themselves from init(), like Caddy
+// modules. A module is only present in a binary if its package is imported by
+// the build's main package, so adding or removing one requires a rebuild.
+var (
+	modMu   sync.Mutex
+	modules []Executor
+)
+
+// RegisterModule registers a compiled plugin module. Call it from init().
+func RegisterModule(e Executor) {
+	modMu.Lock()
+	defer modMu.Unlock()
+	id := e.Manifest().ID
+	for _, m := range modules {
+		if m.Manifest().ID == id {
+			panic("plugin: module " + id + " registered twice")
+		}
+	}
+	modules = append(modules, e)
+}
+
+// Modules returns the plugin modules compiled into this binary.
+func Modules() []Executor {
+	modMu.Lock()
+	defer modMu.Unlock()
+	return append([]Executor(nil), modules...)
+}
+
 // Registry holds the available (catalogue) plugins.
 type Registry struct {
 	mu      sync.RWMutex

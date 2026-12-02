@@ -18,6 +18,37 @@ You can host your own repository the same way. Build it with `kf-repo -name "My 
 the output folder over HTTP(S), and add the `repo.json` URL in **Settings → Plugins → Install
 Plugin from Repo → Manage Repositories**.
 
+## Compiled Go modules
+
+A `repo.json` can also advertise compiled plugin modules. These are added to the Plugins tab's
+module catalogue and take effect only after a rebuild:
+
+```json
+{
+  "name": "Homelab Modules",
+  "modules": [
+    {
+      "path": "github.com/you/kf-plugin-whisper",
+      "name": "Whisper Subtitles",
+      "version": "v1.2.0",
+      "author": "you",
+      "summary": "…",
+      "description": "# Markdown…",
+      "tags": ["audio"],
+      "plugin_ids": ["whisper"],
+      "options": ["Model size", "Language"],
+      "requires": ["whisper-cli"],
+      "platforms": ["linux/amd64"],
+      "gpus": ["NVIDIA (CUDA)"],
+      "homepage": "https://…"
+    }
+  ]
+}
+```
+
+A repository may contain `plugins`, `modules` or both. Module entries with an invalid path or
+version are skipped and reported as warnings.
+
 ## Package layout
 
 ```

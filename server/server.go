@@ -37,6 +37,7 @@ type Server struct {
 	Scanner  *runner.Scanner
 	Registry *plugin.Registry
 	Plugins  *plugins.Manager
+	Builder  *BuildRunner
 	Log      *slog.Logger
 	Hub      *Hub
 	WebFS    fs.FS // may be nil when the frontend wasn't built
@@ -49,6 +50,7 @@ func (s *Server) Handler() http.Handler {
 	s.routesUI(mux)
 	s.routesNode(mux)
 	s.routesRepos(mux)
+	s.routesBuild(mux)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, map[string]string{"status": "ok"}) })
 	mux.Handle("/", s.frontend())
 	return s.recoverer(s.logRequests(mux))

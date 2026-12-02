@@ -26,6 +26,8 @@ const ID = "ffmpeg"
 // Binary is the ffmpeg executable name or path.
 var Binary = "ffmpeg"
 
+func init() { plugin.RegisterModule(New()) }
+
 // Plugin transcodes video with FFmpeg.
 type Plugin struct{}
 

@@ -65,10 +65,22 @@ func (s *Scheduler) EnsureDefaults(ctx context.Context) error {
 	}
 	for i, e := range s.Registry.All() {
 		m := e.Manifest()
-		if _, ok := states[m.ID]; ok {
+		if st, ok := states[m.ID]; ok {
+			// Compiled in == installed. Older databases may have it marked
+			// uninstalled; keep the user's enabled choice.
+			if !st.Installed {
+				st.Installed = true
+				if err := s.Store.SavePluginState(ctx, st); err != nil {
+					return err
+				}
+				s.Log.Info("compiled plugin module marked installed (enable it in Settings → Plugins)", "plugin", m.ID, "enabled", st.Enabled)
+			}
 			continue
 		}
-		st := &store.PluginState{ID: m.ID, Installed: m.Default, Enabled: m.Default, Priority: 100 + i*10, Config: map[string]any{}}
+		// Every compiled module is in the binary because the build selected it,
+		// so it starts installed and enabled the first time it appears.
+		st := &store.PluginState{ID: m.ID, Installed: true, Enabled: true, Priority: 100 + i*10, Config: map[string]any{}}
+		s.Log.Info("new compiled plugin module enabled", "plugin", m.ID, "default", m.Default)
 		if err := s.Store.SavePluginState(ctx, st); err != nil {
 			return err
 		}
