@@ -1,0 +1,282 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/novapixel1010/kyberforge/runner"
+	"github.com/novapixel1010/kyberforge/store"
+)
+
+type ctxKey int
+
+const nodeKey ctxKey = 1
+
+func (s *Server) routesNode(mux *http.ServeMux) {
+	mux.HandleFunc("POST /api/v1/node/pair", s.handleNodePair)
+	mux.Handle("POST /api/v1/node/heartbeat", s.nodeAuth(s.handleNodeHeartbeat))
+	mux.Handle("POST /api/v1/node/claim", s.nodeAuth(s.handleNodeClaim))
+	mux.Handle("POST /api/v1/node/jobs/{id}/progress", s.nodeAuth(s.handleNodeProgress))
+	mux.Handle("POST /api/v1/node/jobs/{id}/fail", s.nodeAuth(s.handleNodeFail))
+	mux.Handle("GET /api/v1/node/jobs/{id}/source", s.nodeAuth(s.handleNodeSource))
+	mux.Handle("PUT /api/v1/node/jobs/{id}/result", s.nodeAuth(s.handleNodeResult))
+}
+
+// nodeAuth authenticates remote nodes by their bearer key.
+func (s *Server) nodeAuth(next http.HandlerFunc) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		key, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !ok || key == "" {
+			writeError(w, 401, "missing node key")
+			return
+		}
+		n, err := s.Store.GetNodeByKeyHash(r.Context(), hashSecret(key))
+		if errors.Is(err, store.ErrNotFound) {
+			s.Log.Warn("rejected node request with unknown key", "remote", clientIP(r), "path", r.URL.Path)
+			writeError(w, 401, "unknown node key: this node was unlinked or re-paired; generate a new pairing token in Settings → Nodes")
+			return
+		}
+		if err != nil {
+			s.writeStoreError(w, err)
+			return
+		}
+		next(w, r.WithContext(context.WithValue(r.Context(), nodeKey, n)))
+	})
+}
+
+func nodeFrom(r *http.Request) *store.Node { return r.Context().Value(nodeKey).(*store.Node) }
+
+func (s *Server) handleNodePair(w http.ResponseWriter, r *http.Request) {
+	var req runner.PairRequest
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	ctx := r.Context()
+	p, err := s.Store.GetPairingByHash(ctx, hashSecret(strings.TrimSpace(req.Token)))
+	if errors.Is(err, store.ErrNotFound) {
+		s.Log.Warn("pairing rejected: unknown token", "remote", clientIP(r), "name", req.Name)
+		writeError(w, 401, "invalid pairing token")
+		return
+	}
+	if err != nil {
+		s.writeStoreError(w, err)
+		return
+	}
+	if p.Status != "pending" {
+		s.Log.Warn("pairing rejected: token not pending", "pairing", p.ID, "status", p.Status, "remote", clientIP(r))
+		writeError(w, 401, fmt.Sprintf("pairing token is %s; generate a new one", p.Status))
+		return
+	}
+	key := "kfn_" + randHex(32)
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		name = p.NameHint
+	}
+	if name == "" && req.Hardware != nil {
+		name = req.Hardware.Hostname
+	}
+	if name == "" {
+		name = "node-" + randHex(2)
+	}
+	var n *store.Node
+	if p.RepairNode != "" {
+		n, err = s.Store.GetNode(ctx, p.RepairNode)
+		if err != nil {
+			_ = s.Store.UpdatePairing(ctx, p.ID, "expired", "", "node to re-pair no longer exists")
+			writeError(w, 401, "the node this token re-pairs no longer exists")
+			return
+		}
+		if err := s.Sched.ReleaseNode(ctx, n.ID, "node re-paired"); err != nil {
+			s.writeStoreError(w, err)
+			return
+		}
+	} else {
+		n = &store.Node{ID: "n_" + randHex(6), WorkersEnabled: true, WorkerCount: 1}
+	}
+	n.Name, n.KeyHash, n.Version, n.Address, n.PairedTS = name, hashSecret(key), req.Version, clientIP(r), 0
+	if req.Hardware != nil {
+		n.Hardware = *req.Hardware
+	}
+	if err := s.Store.UpsertNode(ctx, n); err != nil {
+		s.writeStoreError(w, err)
+		return
+	}
+	_ = s.Store.SetNodeKey(ctx, n.ID, n.KeyHash)
+	if err := s.Store.UpdatePairing(ctx, p.ID, "handshake", n.ID, "handshake received from "+clientIP(r)); err != nil {
+		s.writeStoreError(w, err)
+		return
+	}
+	s.Log.Info("node paired", "node", n.Name, "id", n.ID, "remote", clientIP(r), "repair", p.RepairNode != "", "version", req.Version)
+	s.Hub.Notify()
+	writeJSON(w, 200, runner.PairResponse{NodeID: n.ID, NodeName: n.Name, NodeKey: key})
+}
+
+func (s *Server) handleNodeHeartbeat(w http.ResponseWriter, r *http.Request) {
+	var hb runner.Heartbeat
+	if err := readJSON(r, &hb); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	cfg, err := s.Sched.Heartbeat(r.Context(), nodeFrom(r).ID, clientIP(r), hb)
+	if err != nil {
+		s.writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, 200, cfg)
+}
+
+func (s *Server) handleNodeClaim(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		WorkerID string `json:"worker_id"`
+	}
+	if err := readJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	a, err := s.Sched.Claim(r.Context(), nodeFrom(r).ID, body.WorkerID)
+	if err != nil {
+		s.writeStoreError(w, err)
+		return
+	}
+	if a == nil {
+		writeJSON(w, 200, map[string]any{})
+		return
+	}
+	writeJSON(w, 200, a)
+}
+
+func (s *Server) handleNodeProgress(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		writeError(w, 400, "invalid job id")
+		return
+	}
+	var p runner.ProgressReport
+	if err := readJSON(r, &p); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	cancel, err := s.Sched.Progress(r.Context(), nodeFrom(r).ID, id, p)
+	if err != nil {
+		s.writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"cancel": cancel})
+}
+
+func (s *Server) handleNodeFail(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		writeError(w, 400, "invalid job id")
+		return
+	}
+	var f runner.FailReport
+	if err := readJSON(r, &f); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	if err := s.Sched.Fail(r.Context(), nodeFrom(r).ID, id, f); err != nil {
+		s.writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// leasedJob returns the job only if it is currently leased to the calling node.
+func (s *Server) leasedJob(w http.ResponseWriter, r *http.Request) *store.Job {
+	id, err := pathID(r)
+	if err != nil {
+		writeError(w, 400, "invalid job id")
+		return nil
+	}
+	j, err := s.Store.GetJob(r.Context(), id)
+	if err != nil {
+		s.writeStoreError(w, err)
+		return nil
+	}
+	if j.Status != store.JobRunning || j.NodeID != nodeFrom(r).ID {
+		writeError(w, 409, "job is not leased to this node")
+		return nil
+	}
+	return j
+}
+
+func (s *Server) handleNodeSource(w http.ResponseWriter, r *http.Request) {
+	j := s.leasedJob(w, r)
+	if j == nil {
+		return
+	}
+	f, err := os.Open(j.SourcePath)
+	if err != nil {
+		writeError(w, 500, "source file unavailable on coordinator: "+err.Error())
+		return
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	http.ServeContent(w, r, filepath.Base(j.SourcePath), st.ModTime(), f)
+}
+
+func (s *Server) handleNodeResult(w http.ResponseWriter, r *http.Request) {
+	j := s.leasedJob(w, r)
+	if j == nil {
+		return
+	}
+	n := nodeFrom(r)
+	q := r.URL.Query()
+	name := filepath.Base(q.Get("name"))
+	if q.Get("name") == "" {
+		name = ""
+	}
+	skipped := q.Get("skipped") == "true"
+	if skipped {
+		if err := s.Sched.Finalize(r.Context(), n.ID, j.ID, "", name, q.Get("note"), true); err != nil {
+			s.writeStoreError(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"ok": true})
+		return
+	}
+	dir := filepath.Join(s.Cfg.CacheDir, "uploads")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
+	tmp := filepath.Join(dir, fmt.Sprintf("job-%d-%s.upload", j.ID, randHex(4)))
+	f, err := os.Create(tmp)
+	if err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
+	nBytes, copyErr := io.Copy(f, r.Body)
+	closeErr := f.Close()
+	if copyErr == nil {
+		copyErr = closeErr
+	}
+	if copyErr == nil && r.ContentLength > 0 && nBytes != r.ContentLength {
+		copyErr = fmt.Errorf("upload truncated: got %d of %d bytes", nBytes, r.ContentLength)
+	}
+	if copyErr != nil {
+		os.Remove(tmp)
+		s.Log.Error("result upload failed", "job", j.ID, "node", n.Name, "err", copyErr)
+		writeError(w, 400, "upload failed: "+copyErr.Error())
+		return
+	}
+	if err := s.Sched.Finalize(r.Context(), n.ID, j.ID, tmp, name, q.Get("note"), false); err != nil {
+		os.Remove(tmp)
+		s.writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}

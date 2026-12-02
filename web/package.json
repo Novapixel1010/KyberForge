@@ -1,0 +1,14 @@
+{
+  "name": "kyberforge-web",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build && node -e \"require('fs').writeFileSync('dist/.gitkeep','')\"",
+    "preview": "vite preview"
+  },
+  "devDependencies": {
+    "vite": "5.4.11"
+  }
+}
