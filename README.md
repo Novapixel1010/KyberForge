@@ -8,9 +8,12 @@ across any number of worker nodes. It ships as one binary with the web UI embedd
   Intel Quick Sync or NVIDIA NVENC.
 - **Distributed workers.** Remote nodes pair with a one-time token, stream the source file over
   HTTP, process it locally and upload the result. No shared storage is needed.
-- **Plugins and a marketplace.** FFmpeg and `lz4` are built in. More plugins can be installed
-  from repositories (`repo.json` indexes). The official repository is pre-seeded, you can add
-  your own, and installed plugins sync to every worker node automatically.
+- **Compiled plugin modules, built like xcaddy.** Plugins are Go modules compiled into the
+  binary. FFmpeg is the standard module; `lz4` and third-party modules are added with
+  `kfbuild` (or a Docker build arg). The Plugins tab manages the module selection and generates
+  the build commands.
+- **Script packages.** Bash/Python plugins from `repo.json` repositories install at runtime and
+  sync to every worker node, with no rebuild.
 - **Failures stay visible.** Every failure carries an explicit reason and captured stderr.
   Files that FFprobe can't read appear on the dashboard. Jobs held by a dead node return to the
   queue automatically when their lease expires.
@@ -118,17 +121,30 @@ docker run -d --name kf-node --restart unless-stopped \
   nodes skip them.
 - **Settings → Workers.** The one place to switch workers on or off and set the worker count
   for each node. Newly linked nodes appear automatically.
-- **Settings → Plugins.** Installed plugins, each with an enable toggle, priority, settings form
-  (generated from the plugin's schema), update button and per-node sync status.
-  **Install Plugin from Repo** opens the marketplace:
-  - a repository selector and a **Refresh Repositories** button that shows any HTTP or parse
-    error as written
-  - **Manage Repositories**: add a custom `repo.json` URL, see each repository's status and
-    last-synced time, and remove repositories
-  - live search and tag filters
-  - plugin cards with **Install / Update / Installed** and an **Info** drawer showing the
-    description, changelog, version history, supported platforms and GPUs, and the source
-    links
+- **Settings → Plugins** follows the `caddyserver.com/download` and `xcaddy` workflow:
+  - A banner explains that **adding, removing or changing a compiled module requires a
+    build** (`kfbuild`, the Go binary, or an image rebuild) and a restart of the coordinator
+    *and every worker node*. Selecting a module only edits the build plan.
+  - A **pending build changes** bar compares the running binary (read from Go build info) with
+    your selection. Changes are listed as `+`, `−` and `~` (version change), with **Discard**
+    and **Generate Build** buttons.
+  - **Installed in current build**: the compiled plugins, each with a live enable toggle,
+    priority and settings form.
+  - **Module catalogue**: one card per module, with a status badge (`Active in Build`,
+    `Pending Build`, `Pending Removal`, `Not in Build`), a **Select** button and **Info**. The
+    Info drawer shows the description, module path, `--with` value, running and next-build
+    versions, options, requirements, which nodes have the module compiled in, and the build
+    impact.
+  - **Custom Repo / Module**: add any Go module path, with an optional version and a local
+    `replace` directory for plugin development. Each path is checked against
+    proxy.golang.org so typos fail loudly; private modules can be added unverified. You can
+    also add `repo.json` manifests that list `modules`.
+  - **Generate Build** opens copy-ready snippets: the `kfbuild` command with `--with` flags, a
+    builder-pattern `Dockerfile`, a Compose snippet, and `docker build --build-arg
+    KF_MODULES=…`. With `KF_BUILDER=local` and Go on the host, **Build now** runs kfbuild on the
+    server and streams the live log and exit status. It writes a new binary to
+    `/config/builds/`, which you install yourself and then restart.
+  - **Script packages (no rebuild)**: the runtime-installed repository plugins described above.
 - **Settings → Nodes.** The onboarding flow, plus cards for each linked node: online status,
   hardware (CPU, RAM, GPUs, FFmpeg hardware encoders), worker usage, and the re-pair and unlink
   actions.
@@ -138,12 +154,16 @@ docker run -d --name kf-node --restart unless-stopped \
 
 ```
 cmd/kyberforge/      entrypoint: `serve` (coordinator + built-in node), `node`, `version`
+cmd/kfbuild/         xcaddy-style builder: custom binaries with --with plugin modules
 cmd/kf-repo/         builds a plugin repository (repo.json + checksummed zips)
+app/                 the KyberForge program (importable, so kfbuild can wrap it)
+internal/builder/    build engine + command/Dockerfile/Compose generators
 repo/                the official plugin repository
 internal/version/    build metadata injected via -ldflags
 store/               SQLite (pure-Go, no cgo) with embedded, versioned migrations
 runner/              scheduler (leases, heartbeats, recovery), FFprobe scanner, worker agent
-  plugin/            Executor interface, schema, registry
+  plugin/            Executor interface, schema, registry, RegisterModule
+  modules/           compiled-module catalogue, running-build detection, build plan & diff
   plugins/           marketplace: repo.json fetch, verified install, exec runner, node sync
     ffmpeg/          built-in transcoder
     lz4/             example non-media plugin
@@ -186,7 +206,34 @@ protection. See [`repo/README.md`](repo/README.md) for the package format, proto
 
 The same paths are also served under `/api/v1/`.
 
-**Built-in plugins.** Implement the interface below, register it in `cmd/kyberforge/main.go`,
+**Compiled plugin modules (xcaddy-style).** A module is a Go package that registers itself from
+`init()`:
+
+```go
+func init() { plugin.RegisterModule(&MyPlugin{}) }
+```
+
+It is only in a binary if that binary's `main` imports it. `cmd/kyberforge` imports the
+standard set (`ffmpeg`). `kfbuild` generates a `main` package with any selection of modules:
+
+```bash
+go install github.com/novapixel1010/kyberforge/cmd/kfbuild@latest
+kfbuild build v0.3.0 \
+  --with github.com/novapixel1010/kyberforge/runner/plugin/ffmpeg \
+  --with github.com/novapixel1010/kyberforge/runner/plugin/lz4 \
+  --with github.com/you/kf-plugin@v1.2.0 \
+  --with github.com/you/kf-dev=../kf-dev \
+  --output ./kyberforge
+./kyberforge list-modules
+```
+
+`--with module[@version][=replace]` uses xcaddy's syntax; `--core-dir` builds from a local
+KyberForge checkout. To build an image, use `docker build --build-arg KF_MODULES="<module>
+<module>@v1.2.0" .` or the builder-pattern Dockerfile the UI generates. Binaries built from the
+module proxy don't embed the UI, so they serve it from `KF_WEB_DIR`
+(`/usr/share/kyberforge/web` in the official image).
+
+A plugin module implements this interface:, register it in `cmd/kyberforge/main.go`,
 and list the binaries it needs in `Manifest().Requires`. The queue, node protocol and UI need
 no changes. Nodes only claim jobs for plugins whose binaries they have.
 
@@ -210,6 +257,9 @@ type Executor interface {
 | `KF_NODE_NAME` | hostname | node display name |
 | `KF_SERVER_URL`, `KF_PAIR_TOKEN` | — | node mode: coordinator URL and one-time pairing token |
 | `KF_LOG_LEVEL` / `KF_LOG_FORMAT` | `info` / `text` | `log/slog` level; `json` for structured output |
+| `KF_BUILDER` | `off` | `local` enables **Build now** in the UI (requires Go 1.24+ on PATH) |
+| `KF_BUILDER_CORE_DIR` | — | build from a local KyberForge checkout instead of the module proxy |
+| `KF_WEB_DIR` | `/usr/share/kyberforge/web` | UI files used when the binary has no embedded UI (kfbuild proxy builds) |
 | `KF_DEFAULT_REPO` | official repo URL | default plugin repository (`/config/plugins` holds installed packages) |
 | `KF_FFMPEG`, `KF_FFPROBE` | from `PATH` | override binary paths |
 | `PUID`, `PGID`, `TZ` | `1000`, `1000`, `Etc/UTC` | container user and timezone |

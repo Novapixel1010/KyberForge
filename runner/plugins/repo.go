@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+
+	"github.com/novapixel1010/kyberforge/runner/modules"
 )
 
 // Index is a repository's repo.json.
@@ -19,6 +21,9 @@ type Index struct {
 	Description string  `json:"description"`
 	Homepage    string  `json:"homepage"`
 	Plugins     []Entry `json:"plugins"`
+	// Modules lists compiled Go plugin modules (xcaddy-style --with paths).
+	// Selecting one requires a rebuild; see runner/modules.
+	Modules []modules.Spec `json:"modules"`
 }
 
 // Entry is one plugin listed in a repository.
@@ -141,8 +146,10 @@ func FetchIndex(ctx context.Context, client *http.Client, repoURL string) (*Inde
 		}
 		return nil, nil, fmt.Errorf("parse error: %s%s", jsonErrorLocation(body, err), hint)
 	}
-	if _, ok := raw["plugins"]; !ok {
-		return nil, nil, errors.New(`parse error: repo.json has no "plugins" array`)
+	_, hasPlugins := raw["plugins"]
+	_, hasModules := raw["modules"]
+	if !hasPlugins && !hasModules {
+		return nil, nil, errors.New(`parse error: repo.json has neither a "plugins" nor a "modules" array`)
 	}
 	var idx Index
 	if err := json.Unmarshal(body, &idx); err != nil {
@@ -190,6 +197,36 @@ func FetchIndex(ctx context.Context, client *http.Client, repoURL string) (*Inde
 		valid = append(valid, e)
 	}
 	idx.Plugins = valid
+	mods := idx.Modules[:0]
+	seenMod := map[string]bool{}
+	for i, m := range idx.Modules {
+		where := fmt.Sprintf("modules[%d]", i)
+		if m.Path != "" {
+			where += " (" + m.Path + ")"
+		}
+		if err := modules.ValidatePath(m.Path); err != nil {
+			warnings = append(warnings, fmt.Sprintf("%s skipped: %v", where, err))
+			continue
+		}
+		if err := modules.ValidateVersion(m.Version); err != nil {
+			warnings = append(warnings, fmt.Sprintf("%s skipped: %v", where, err))
+			continue
+		}
+		if seenMod[m.Path] {
+			warnings = append(warnings, fmt.Sprintf("%s skipped: duplicate path", where))
+			continue
+		}
+		seenMod[m.Path] = true
+		if m.Name == "" {
+			m.Name = m.Path[strings.LastIndex(m.Path, "/")+1:]
+		}
+		m.Homepage = resolve(base, m.Homepage)
+		for _, l := range []*[]string{&m.Tags, &m.PluginIDs, &m.Options, &m.Requires, &m.Platforms, &m.GPUs} {
+			*l = nonNil(*l)
+		}
+		mods = append(mods, m)
+	}
+	idx.Modules = mods
 	if idx.Name == "" {
 		idx.Name = base.Host
 	}

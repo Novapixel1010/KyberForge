@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/novapixel1010/kyberforge/runner/modules"
 	"github.com/novapixel1010/kyberforge/runner/plugin"
 	"github.com/novapixel1010/kyberforge/store"
 )
@@ -117,7 +118,7 @@ func (m *Manager) Refresh(ctx context.Context, id int64) RepoResult {
 		_ = m.Store.SaveRepoSync(ctx, id, "", "", 0, warnings, ferr.Error())
 	} else {
 		b, _ := json.Marshal(idx)
-		_ = m.Store.SaveRepoSync(ctx, id, idx.Name, string(b), len(idx.Plugins), warnings, "")
+		_ = m.Store.SaveRepoSync(ctx, id, idx.Name, string(b), len(idx.Plugins)+len(idx.Modules), warnings, "")
 		res.OK = true
 		m.Log.Info("plugin repository refreshed", "repo", r.URL, "name", idx.Name, "plugins", len(idx.Plugins), "warnings", len(warnings))
 	}
@@ -393,4 +394,34 @@ func (m *Manager) ArchivePath(id string) (string, error) {
 		return "", fmt.Errorf("invalid plugin id")
 	}
 	return filepath.Join(m.Dir, ".archives", id+".zip"), nil
+}
+
+// RepoModule is a compiled module advertised by a repository manifest.
+type RepoModule struct {
+	modules.Spec
+	RepoID   int64  `json:"repo_id"`
+	RepoName string `json:"repo_name"`
+	RepoURL  string `json:"repo_url"`
+}
+
+// RepoModules lists Go modules advertised by all synced repositories.
+func (m *Manager) RepoModules(ctx context.Context) ([]RepoModule, error) {
+	repos, err := m.Store.ListRepos(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := []RepoModule{}
+	for _, r := range repos {
+		if r.IndexJSON == "" {
+			continue
+		}
+		var idx Index
+		if json.Unmarshal([]byte(r.IndexJSON), &idx) != nil {
+			continue
+		}
+		for _, s := range idx.Modules {
+			out = append(out, RepoModule{Spec: s, RepoID: r.ID, RepoName: idx.Name, RepoURL: r.URL})
+		}
+	}
+	return out, nil
 }
