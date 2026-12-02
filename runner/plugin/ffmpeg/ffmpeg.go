@@ -49,11 +49,12 @@ func (p *Plugin) Manifest() plugin.Manifest {
 		Requires:    []string{"ffmpeg", "ffprobe"},
 		Tags:        []string{"video", "transcode"},
 		Fields: []plugin.Field{
-			{Key: "target_codec", Label: "Video codec", Type: plugin.FieldSelect, Default: "hevc", Group: "Video",
+			{Key: "target_codec", Label: "Video codec", Type: plugin.FieldSelect, Default: "av1", Group: "Video",
 				Options: []plugin.Option{{Value: "hevc", Label: "HEVC / H.265"}, {Value: "h264", Label: "H.264 / AVC"}, {Value: "av1", Label: "AV1"}}},
 			{Key: "hw_accel", Label: "Hardware acceleration", Type: plugin.FieldSelect, Default: "none", Group: "Video",
-				Help:    "Decode and encode on the GPU. Requires /dev/dri (VAAPI/QSV) or the NVIDIA runtime (NVENC) to be passed into the container.",
-				Options: []plugin.Option{{Value: "none", Label: "None (software / CPU)"}, {Value: "vaapi", Label: "VAAPI (Intel / AMD)"}, {Value: "qsv", Label: "Intel Quick Sync (QSV)"}, {Value: "nvenc", Label: "NVIDIA NVENC"}}},
+				Help:    "CPU encodes in software on any node. GPU options decode and encode on the GPU and need /dev/dri (VAAPI/QSV) or the NVIDIA runtime (NVENC) passed into the container.",
+				Note:    &plugin.FieldNote{Label: "Encoder", From: "target_codec", Map: cpuEncoders(), ShowIf: map[string][]string{"hw_accel": {"none"}}},
+				Options: []plugin.Option{{Value: "none", Label: "CPU (software)"}, {Value: "vaapi", Label: "VAAPI (Intel / AMD)"}, {Value: "qsv", Label: "Intel Quick Sync (QSV)"}, {Value: "nvenc", Label: "NVIDIA NVENC"}}},
 			{Key: "hw_device", Label: "Render device", Type: plugin.FieldString, Default: "/dev/dri/renderD128", Group: "Video", ShowIf: hwShow,
 				Help: "DRM render node used for VAAPI / QSV."},
 			{Key: "hw_fallback", Label: "Fall back to CPU when the node lacks the selected GPU", Type: plugin.FieldBool, Default: true, Group: "Video",
@@ -77,8 +78,8 @@ func (p *Plugin) Manifest() plugin.Manifest {
 				Options: []plugin.Option{{Value: "mkv", Label: "Matroska (.mkv)"}, {Value: "mp4", Label: "MPEG-4 (.mp4)"}}},
 			{Key: "extensions", Label: "File extensions", Type: plugin.FieldString, Default: ".mkv,.mp4,.m4v,.avi,.mov,.wmv,.ts,.m2ts,.webm,.flv,.mpg,.mpeg", Group: "Output",
 				Help: "Comma-separated list of extensions this plugin will pick up from the library."},
-			{Key: "extra_args", Label: "Extra output arguments", Type: plugin.FieldString, Default: "", Group: "Output",
-				Help: "Advanced: appended before the output path, e.g. -pix_fmt yuv420p10le"},
+			{Key: "extra_args", Label: "Extra output arguments", Type: plugin.FieldString, Default: "", Group: "Output", Placeholder: "-pix_fmt yuv420p10le -preset 6",
+				Help: "Advanced. These arguments are appended before the output path. Separate each argument and its value with a space, e.g. -pix_fmt yuv420p10le -preset 6 (not -pix_fmt=yuv420p10le)."},
 		},
 	}
 }
@@ -126,6 +127,16 @@ func sameCodec(src, target string) bool {
 func needsScale(h int, cfg plugin.Config) bool {
 	mh, _ := strconv.Atoi(cfg.String("max_height"))
 	return mh > 0 && h > mh
+}
+
+// cpuEncoders maps each target codec to the software encoder used for it, so
+// the settings form can show "Encoder: …" under the CPU option.
+func cpuEncoders() map[string]string {
+	m := map[string]string{}
+	for _, c := range []string{"hevc", "h264", "av1"} {
+		m[c] = encoderFor(c, "none")
+	}
+	return m
 }
 
 // encoderFor returns the ffmpeg encoder name for codec/accel.
@@ -333,6 +344,11 @@ func (p *Plugin) Execute(ctx context.Context, t *plugin.Task, r plugin.Reporter)
 	out := filepath.Join(t.WorkDir, base+ext)
 	if filepath.Clean(out) == filepath.Clean(t.InputPath) {
 		out = filepath.Join(t.WorkDir, base+".kf"+ext)
+	}
+	for _, a := range strings.Fields(cfg.String("extra_args")) {
+		if strings.HasPrefix(a, "-") && strings.Contains(a, "=") && !strings.Contains(a, ":") {
+			r.Log("warn", fmt.Sprintf("extra argument %q looks like -option=value; FFmpeg expects the option and value separated by a space (e.g. %s %s)", a, a[:strings.Index(a, "=")], a[strings.Index(a, "=")+1:]))
+		}
 	}
 	args := BuildArgs(t.InputPath, out, info, cfg, accel)
 	r.Log("info", "ffmpeg "+quoteArgs(args))

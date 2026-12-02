@@ -92,6 +92,9 @@ func (p *Package) Validate() error {
 		default:
 			errs = append(errs, fmt.Sprintf("fields[%d] %q: unknown type %q", i, f.Key, f.Type))
 		}
+		if f.Note != nil && f.Note.From == "" {
+			errs = append(errs, fmt.Sprintf("fields[%d] %q: note.from is required", i, f.Key))
+		}
 		if f.Key == "" || seen[f.Key] {
 			errs = append(errs, fmt.Sprintf("fields[%d]: missing or duplicate key %q", i, f.Key))
 		}
