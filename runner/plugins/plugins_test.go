@@ -96,7 +96,9 @@ func TestFetchIndexErrors(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/404", func(w http.ResponseWriter, r *http.Request) { http.Error(w, "nope", 404) })
 	mux.HandleFunc("/html", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("<html>login</html>")) })
-	mux.HandleFunc("/bad", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("{\n  \"plugins\": [\n    {\"id\": \"x\",}\n  ]\n}")) })
+	mux.HandleFunc("/bad", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("{\n  \"plugins\": [\n    {\"id\": \"x\",}\n  ]\n}"))
+	})
 	mux.HandleFunc("/noplugins", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(`{"name":"x"}`)) })
 	mux.HandleFunc("/partial", func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`{"name":"P","plugins":[{"id":"good","name":"G","version":"1","download_url":"dist/g.zip"},{"id":"bad"}]}`))
