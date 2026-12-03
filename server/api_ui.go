@@ -147,6 +147,11 @@ func (s *Server) warnings(ctx context.Context, snap *Snapshot) []string {
 			}
 		}
 	}
+	for _, n := range snap.Nodes {
+		if n.Online && !n.IsLocal && n.TransferMode == store.TransferShared && n.Hardware.Mounts != nil && !n.Hardware.Mounts.OK() {
+			out = append(out, fmt.Sprintf("Node %s uses shared directories but its mount check failed, so it won't claim jobs: %s (Settings → Nodes)", n.Name, n.Hardware.Mounts.Error))
+		}
+	}
 	if active, err := s.Sched.ActivePlugins(ctx); err == nil {
 		enabled := map[string]bool{}
 		for _, a := range active {
@@ -378,6 +383,7 @@ func (s *Server) handlePatchNode(w http.ResponseWriter, r *http.Request) {
 		WorkersEnabled *bool   `json:"workers_enabled"`
 		WorkerCount    *int    `json:"worker_count"`
 		Name           *string `json:"name"`
+		TransferMode   *string `json:"transfer_mode"`
 	}
 	if err := readJSON(r, &body); err != nil {
 		writeError(w, 400, err.Error())
@@ -388,12 +394,23 @@ func (s *Server) handlePatchNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	if err := s.Store.UpdateNodeWorkers(r.Context(), id, body.WorkersEnabled, body.WorkerCount, body.Name); err != nil {
+	if body.TransferMode != nil && !store.ValidTransferMode(*body.TransferMode) {
+		writeError(w, 400, "transfer_mode must be \"network\" or \"shared\"")
+		return
+	}
+	if body.TransferMode != nil {
+		if cur, err := s.Store.GetNode(r.Context(), id); err == nil && cur.IsLocal {
+			writeError(w, 400, "the built-in node always accesses the library directly")
+			return
+		}
+	}
+	if err := s.Store.UpdateNode(r.Context(), id, store.NodeUpdate{WorkersEnabled: body.WorkersEnabled, WorkerCount: body.WorkerCount,
+		Name: body.Name, TransferMode: body.TransferMode}); err != nil {
 		s.writeStoreError(w, err)
 		return
 	}
 	n, _ := s.Store.GetNode(r.Context(), id)
-	s.Log.Info("node workers updated", "node", n.Name, "enabled", n.WorkersEnabled, "count", n.WorkerCount)
+	s.Log.Info("node settings updated", "node", n.Name, "enabled", n.WorkersEnabled, "count", n.WorkerCount, "transfer_mode", n.TransferMode)
 	s.Hub.Notify()
 	writeJSON(w, 200, n)
 }
@@ -462,9 +479,12 @@ func (s *Server) serverURL(r *http.Request) string {
 	return scheme + "://" + r.Host
 }
 
-func (s *Server) createPairing(w http.ResponseWriter, r *http.Request, name, repair string) {
+func (s *Server) createPairing(w http.ResponseWriter, r *http.Request, name, repair, mode string) {
 	token := "kfp_" + randHex(24)
-	p := &store.PairingToken{ID: randHex(6), TokenHash: hashSecret(token), NameHint: name, RepairNode: repair,
+	if !store.ValidTransferMode(mode) {
+		mode = store.TransferNetwork
+	}
+	p := &store.PairingToken{ID: randHex(6), TokenHash: hashSecret(token), NameHint: name, RepairNode: repair, TransferMode: mode,
 		ExpiresTS: time.Now().Add(time.Hour).Unix()}
 	if err := s.Store.CreatePairing(r.Context(), p); err != nil {
 		s.writeStoreError(w, err)
@@ -476,10 +496,15 @@ func (s *Server) createPairing(w http.ResponseWriter, r *http.Request, name, rep
 
 func (s *Server) handleCreatePairing(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Name string `json:"name"`
+		Name         string `json:"name"`
+		TransferMode string `json:"transfer_mode"`
 	}
 	_ = readJSON(r, &body)
-	s.createPairing(w, r, strings.TrimSpace(body.Name), "")
+	if body.TransferMode != "" && !store.ValidTransferMode(body.TransferMode) {
+		writeError(w, 400, "transfer_mode must be \"network\" or \"shared\"")
+		return
+	}
+	s.createPairing(w, r, strings.TrimSpace(body.Name), "", body.TransferMode)
 }
 
 func (s *Server) handleRepairNode(w http.ResponseWriter, r *http.Request) {
@@ -492,7 +517,7 @@ func (s *Server) handleRepairNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "the built-in node does not need pairing")
 		return
 	}
-	s.createPairing(w, r, n.Name, n.ID)
+	s.createPairing(w, r, n.Name, n.ID, n.TransferMode)
 }
 
 func (s *Server) handleGetPairing(w http.ResponseWriter, r *http.Request) {

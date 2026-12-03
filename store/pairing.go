@@ -8,24 +8,25 @@ import (
 
 // PairingToken tracks a node onboarding attempt.
 type PairingToken struct {
-	ID          string `json:"id"`
-	TokenHash   string `json:"-"`
-	NameHint    string `json:"name_hint"`
-	RepairNode  string `json:"repair_node"`
-	Status      string `json:"status"`
-	NodeID      string `json:"node_id"`
-	Message     string `json:"message"`
-	CreatedTS   int64  `json:"created_ts"`
-	ExpiresTS   int64  `json:"expires_ts"`
-	HandshakeTS int64  `json:"handshake_ts"`
-	VerifiedTS  int64  `json:"verified_ts"`
+	ID           string `json:"id"`
+	TokenHash    string `json:"-"`
+	NameHint     string `json:"name_hint"`
+	RepairNode   string `json:"repair_node"`
+	TransferMode string `json:"transfer_mode"`
+	Status       string `json:"status"`
+	NodeID       string `json:"node_id"`
+	Message      string `json:"message"`
+	CreatedTS    int64  `json:"created_ts"`
+	ExpiresTS    int64  `json:"expires_ts"`
+	HandshakeTS  int64  `json:"handshake_ts"`
+	VerifiedTS   int64  `json:"verified_ts"`
 }
 
-const pairCols = `id, token_hash, name_hint, repair_node, status, node_id, message, created_ts, expires_ts, handshake_ts, verified_ts`
+const pairCols = `id, token_hash, name_hint, repair_node, status, node_id, message, created_ts, expires_ts, handshake_ts, verified_ts, transfer_mode`
 
 func scanPair(row interface{ Scan(...any) error }) (*PairingToken, error) {
 	var p PairingToken
-	err := row.Scan(&p.ID, &p.TokenHash, &p.NameHint, &p.RepairNode, &p.Status, &p.NodeID, &p.Message, &p.CreatedTS, &p.ExpiresTS, &p.HandshakeTS, &p.VerifiedTS)
+	err := row.Scan(&p.ID, &p.TokenHash, &p.NameHint, &p.RepairNode, &p.Status, &p.NodeID, &p.Message, &p.CreatedTS, &p.ExpiresTS, &p.HandshakeTS, &p.VerifiedTS, &p.TransferMode)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -42,8 +43,11 @@ func scanPair(row interface{ Scan(...any) error }) (*PairingToken, error) {
 func (s *Store) CreatePairing(ctx context.Context, p *PairingToken) error {
 	p.CreatedTS = now()
 	p.Status = "pending"
-	_, err := s.db.ExecContext(ctx, `INSERT INTO pairing_tokens(id, token_hash, name_hint, repair_node, status, created_ts, expires_ts) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		p.ID, p.TokenHash, p.NameHint, p.RepairNode, p.Status, p.CreatedTS, p.ExpiresTS)
+	if !ValidTransferMode(p.TransferMode) {
+		p.TransferMode = TransferNetwork
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO pairing_tokens(id, token_hash, name_hint, repair_node, status, created_ts, expires_ts, transfer_mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.ID, p.TokenHash, p.NameHint, p.RepairNode, p.Status, p.CreatedTS, p.ExpiresTS, p.TransferMode)
 	return err
 }
 

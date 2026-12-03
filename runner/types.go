@@ -38,19 +38,37 @@ type NodeConfig struct {
 	WorkerCount    int    `json:"worker_count"`
 	// Plugins is the set of repository packages the node must have installed.
 	Plugins []plugins.Sync `json:"plugins"`
+	// TransferMode is "network" (download/upload) or "shared" (direct mounts).
+	TransferMode string `json:"transfer_mode"`
+	// SourceDir/DestDir are the library's container paths, which a shared-mode
+	// node must see at exactly the same paths.
+	SourceDir string `json:"source_dir"`
+	DestDir   string `json:"dest_dir"`
+	// SourceMarker/DestMarker are the library identity written by the main
+	// server into each directory (empty if it could not write one). A node
+	// proves it sees the same storage by reading the same value.
+	SourceMarker string `json:"source_marker,omitempty"`
+	DestMarker   string `json:"dest_marker,omitempty"`
 }
+
+// MarkerFile is the hidden file that identifies the shared library storage.
+const MarkerFile = ".kyberforge-library-id"
 
 // Assignment is a leased job sent to a worker.
 type Assignment struct {
-	JobID       int64          `json:"job_id"`
-	SourcePath  string         `json:"source_path"`
-	RelPath     string         `json:"rel_path"`
-	PluginID    string         `json:"plugin_id"`
-	Config      map[string]any `json:"config"`
-	Probe       *probe.Info    `json:"probe,omitempty"`
-	Size        int64          `json:"size"`
-	Attempt     int            `json:"attempt"`
-	MaxAttempts int            `json:"max_attempts"`
+	JobID      int64          `json:"job_id"`
+	SourcePath string         `json:"source_path"`
+	RelPath    string         `json:"rel_path"`
+	PluginID   string         `json:"plugin_id"`
+	Config     map[string]any `json:"config"`
+	Probe      *probe.Info    `json:"probe,omitempty"`
+	Size       int64          `json:"size"`
+	// TransferMode decides how the node gets the input and returns the output.
+	TransferMode string `json:"transfer_mode"`
+	// DestDir is where the output goes (used directly in shared mode).
+	DestDir     string `json:"dest_dir"`
+	Attempt     int    `json:"attempt"`
+	MaxAttempts int    `json:"max_attempts"`
 }
 
 // LogLine is a log message forwarded from a worker to the job's event log.

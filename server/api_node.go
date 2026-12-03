@@ -26,6 +26,7 @@ func (s *Server) routesNode(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/node/jobs/{id}/fail", s.nodeAuth(s.handleNodeFail))
 	mux.Handle("GET /api/v1/node/jobs/{id}/source", s.nodeAuth(s.handleNodeSource))
 	mux.Handle("PUT /api/v1/node/jobs/{id}/result", s.nodeAuth(s.handleNodeResult))
+	mux.Handle("POST /api/v1/node/jobs/{id}/placed", s.nodeAuth(s.handleNodePlaced))
 }
 
 // nodeAuth authenticates remote nodes by their bearer key.
@@ -98,7 +99,7 @@ func (s *Server) handleNodePair(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
-		n = &store.Node{ID: "n_" + randHex(6), WorkersEnabled: true, WorkerCount: 1}
+		n = &store.Node{ID: "n_" + randHex(6), WorkersEnabled: true, WorkerCount: 1, TransferMode: p.TransferMode}
 	}
 	n.Name, n.KeyHash, n.Version, n.Address, n.PairedTS = name, hashSecret(key), req.Version, clientIP(r), 0
 	if req.Hardware != nil {
@@ -276,6 +277,36 @@ func (s *Server) handleNodeResult(w http.ResponseWriter, r *http.Request) {
 	if err := s.Sched.Finalize(r.Context(), n.ID, j.ID, tmp, name, q.Get("note"), false); err != nil {
 		os.Remove(tmp)
 		s.writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// handleNodePlaced completes a job whose output a shared-mode node wrote
+// directly into the library. The coordinator verifies it can see the file.
+func (s *Server) handleNodePlaced(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		writeError(w, 400, "invalid job id")
+		return
+	}
+	var body struct {
+		Path    string `json:"path"`
+		Note    string `json:"note"`
+		Skipped bool   `json:"skipped"`
+	}
+	if err := readJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	n := nodeFrom(r)
+	if err := s.Sched.FinalizePlaced(r.Context(), n.ID, id, body.Path, body.Note, body.Skipped); err != nil {
+		if errors.Is(err, store.ErrLeaseLost) {
+			writeError(w, 409, err.Error())
+			return
+		}
+		s.Log.Error("shared-mode output rejected", "job", id, "node", n.Name, "path", body.Path, "err", err)
+		writeError(w, 422, err.Error())
 		return
 	}
 	writeJSON(w, 200, map[string]bool{"ok": true})

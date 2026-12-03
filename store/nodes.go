@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 )
 
 // Hardware describes a node's capabilities as detected at runtime.
@@ -24,7 +25,33 @@ type Hardware struct {
 	PluginVersions map[string]string `json:"plugin_versions,omitempty"`
 	// PluginErrors explains why a plugin could not be synced or loaded on the node.
 	PluginErrors map[string]string `json:"plugin_errors,omitempty"`
+	// Mounts is the node's own check of the shared library directories
+	// (only reported in shared transfer mode).
+	Mounts *MountCheck `json:"mounts,omitempty"`
 }
+
+// Transfer modes.
+const (
+	TransferNetwork = "network" // download source, upload result over HTTP
+	TransferShared  = "shared"  // access library mounts directly
+)
+
+// ValidTransferMode reports whether m is a known transfer mode.
+func ValidTransferMode(m string) bool { return m == TransferNetwork || m == TransferShared }
+
+// MountCheck is a node's view of the library paths in shared mode.
+type MountCheck struct {
+	SourceDir    string `json:"source_dir"`
+	DestDir      string `json:"dest_dir"`
+	SourceOK     bool   `json:"source_ok"`
+	DestOK       bool   `json:"dest_ok"`
+	DestWritable bool   `json:"dest_writable"`
+	Error        string `json:"error,omitempty"`
+	CheckedTS    int64  `json:"checked_ts"`
+}
+
+// OK reports whether the node can use the shared library paths.
+func (m *MountCheck) OK() bool { return m != nil && m.SourceOK && m.DestOK && m.DestWritable }
 
 // Node is a worker node (local or remote).
 type Node struct {
@@ -37,6 +64,7 @@ type Node struct {
 	Address        string   `json:"address"`
 	WorkersEnabled bool     `json:"workers_enabled"`
 	WorkerCount    int      `json:"worker_count"`
+	TransferMode   string   `json:"transfer_mode"`
 	ActiveWorkers  int      `json:"active_workers"`
 	CreatedTS      int64    `json:"created_ts"`
 	PairedTS       int64    `json:"paired_ts"`
@@ -44,13 +72,13 @@ type Node struct {
 	Online         bool     `json:"online"`
 }
 
-const nodeCols = `id, name, is_local, key_hash, hardware, version, address, workers_enabled, worker_count, active_workers, created_ts, paired_ts, last_seen_ts`
+const nodeCols = `id, name, is_local, key_hash, hardware, version, address, workers_enabled, worker_count, active_workers, created_ts, paired_ts, last_seen_ts, transfer_mode`
 
 func scanNode(row interface{ Scan(...any) error }) (*Node, error) {
 	var n Node
 	var hw string
 	var local, enabled int
-	if err := row.Scan(&n.ID, &n.Name, &local, &n.KeyHash, &hw, &n.Version, &n.Address, &enabled, &n.WorkerCount, &n.ActiveWorkers, &n.CreatedTS, &n.PairedTS, &n.LastSeenTS); err != nil {
+	if err := row.Scan(&n.ID, &n.Name, &local, &n.KeyHash, &hw, &n.Version, &n.Address, &enabled, &n.WorkerCount, &n.ActiveWorkers, &n.CreatedTS, &n.PairedTS, &n.LastSeenTS, &n.TransferMode); err != nil {
 		return nil, err
 	}
 	n.IsLocal, n.WorkersEnabled = local == 1, enabled == 1
@@ -114,17 +142,21 @@ func (s *Store) GetNodeByKeyHash(ctx context.Context, hash string) (*Node, error
 	return n, nil
 }
 
-// UpsertNode inserts or replaces identity fields of a node (not worker settings).
+// UpsertNode inserts or replaces identity fields of a node (not worker or
+// transfer settings, which belong to the user).
 func (s *Store) UpsertNode(ctx context.Context, n *Node) error {
 	hw, _ := json.Marshal(n.Hardware)
 	if n.CreatedTS == 0 {
 		n.CreatedTS = now()
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO nodes(id, name, is_local, key_hash, hardware, version, address, workers_enabled, worker_count, created_ts, paired_ts, last_seen_ts)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	if !ValidTransferMode(n.TransferMode) {
+		n.TransferMode = TransferNetwork
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO nodes(id, name, is_local, key_hash, hardware, version, address, workers_enabled, worker_count, created_ts, paired_ts, last_seen_ts, transfer_mode)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET name = excluded.name, key_hash = excluded.key_hash, hardware = excluded.hardware,
 			version = excluded.version, address = excluded.address, paired_ts = excluded.paired_ts`,
-		n.ID, n.Name, boolInt(n.IsLocal), n.KeyHash, string(hw), n.Version, n.Address, boolInt(n.WorkersEnabled), n.WorkerCount, n.CreatedTS, n.PairedTS, n.LastSeenTS)
+		n.ID, n.Name, boolInt(n.IsLocal), n.KeyHash, string(hw), n.Version, n.Address, boolInt(n.WorkersEnabled), n.WorkerCount, n.CreatedTS, n.PairedTS, n.LastSeenTS, n.TransferMode)
 	return err
 }
 
@@ -139,22 +171,37 @@ func (s *Store) TouchNode(ctx context.Context, id string, hw *Hardware, version,
 	return err
 }
 
-// UpdateNodeWorkers changes worker settings for a node.
-func (s *Store) UpdateNodeWorkers(ctx context.Context, id string, enabled *bool, count *int, name *string) error {
+// NodeUpdate holds optional changes to user-controlled node settings.
+type NodeUpdate struct {
+	WorkersEnabled *bool
+	WorkerCount    *int
+	Name           *string
+	TransferMode   *string
+}
+
+// UpdateNode applies user-controlled settings to a node.
+func (s *Store) UpdateNode(ctx context.Context, id string, u NodeUpdate) error {
 	n, err := s.GetNode(ctx, id)
 	if err != nil {
 		return err
 	}
-	if enabled != nil {
-		n.WorkersEnabled = *enabled
+	if u.WorkersEnabled != nil {
+		n.WorkersEnabled = *u.WorkersEnabled
 	}
-	if count != nil {
-		n.WorkerCount = *count
+	if u.WorkerCount != nil {
+		n.WorkerCount = *u.WorkerCount
 	}
-	if name != nil && *name != "" {
-		n.Name = *name
+	if u.Name != nil && *u.Name != "" {
+		n.Name = *u.Name
 	}
-	_, err = s.db.ExecContext(ctx, `UPDATE nodes SET workers_enabled = ?, worker_count = ?, name = ? WHERE id = ?`, boolInt(n.WorkersEnabled), n.WorkerCount, n.Name, id)
+	if u.TransferMode != nil {
+		if !ValidTransferMode(*u.TransferMode) {
+			return fmt.Errorf("transfer mode must be %q or %q", TransferNetwork, TransferShared)
+		}
+		n.TransferMode = *u.TransferMode
+	}
+	_, err = s.db.ExecContext(ctx, `UPDATE nodes SET workers_enabled = ?, worker_count = ?, name = ?, transfer_mode = ? WHERE id = ?`,
+		boolInt(n.WorkersEnabled), n.WorkerCount, n.Name, n.TransferMode, id)
 	return err
 }
 

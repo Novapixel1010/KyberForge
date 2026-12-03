@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -49,6 +50,8 @@ type Agent struct {
 	nextID  int
 	active  atomic.Int32
 	wg      sync.WaitGroup
+	// mountsBad stops workers claiming jobs while shared mounts are broken.
+	mountsBad atomic.Bool
 }
 
 // Run heartbeats and reconciles the worker pool until ctx is cancelled.
@@ -105,6 +108,9 @@ func (a *Agent) Run(ctx context.Context) error {
 			if hb.Hardware != nil {
 				hwSent = time.Now()
 			}
+			if a.checkMounts(*cfg) {
+				hwSent = time.Time{} // report the new mount status right away
+			}
 			if a.Sync != nil && a.Sync.Apply(ctx, cfg.Plugins) {
 				hwSent = time.Time{} // report new plugin versions right away
 				a.reconcile(ctx, *cfg)
@@ -120,6 +126,85 @@ func (a *Agent) Run(ctx context.Context) error {
 		case <-time.After(5 * time.Second):
 		}
 	}
+}
+
+// checkMounts verifies, in shared transfer mode, that this node sees the
+// library at the coordinator's container paths. It re-checks every minute or
+// when the configuration changes and returns true if the result changed.
+func (a *Agent) checkMounts(cfg NodeConfig) bool {
+	if a.Sync == nil { // the built-in node always uses the library directly
+		return false
+	}
+	if cfg.TransferMode != store.TransferShared {
+		changed := a.hw.Mounts != nil
+		a.hw.Mounts = nil
+		a.mountsBad.Store(false)
+		return changed
+	}
+	prev := a.hw.Mounts
+	// Re-check every minute, or sooner while failing so a fixed mapping is picked up quickly.
+	interval := time.Minute
+	if prev != nil && !prev.OK() {
+		interval = 15 * time.Second
+	}
+	if prev != nil && prev.SourceDir == cfg.SourceDir && prev.DestDir == cfg.DestDir && time.Since(time.Unix(prev.CheckedTS, 0)) < interval {
+		return false
+	}
+	m := &store.MountCheck{SourceDir: cfg.SourceDir, DestDir: cfg.DestDir, CheckedTS: time.Now().Unix()}
+	var problems []string
+	// identity proves the directory is the main server's storage, not an empty
+	// folder that merely exists in this container at the same path.
+	identity := func(dir, want string) string {
+		if want == "" {
+			return ""
+		}
+		b, err := os.ReadFile(filepath.Join(dir, MarkerFile))
+		if err != nil || strings.TrimSpace(string(b)) != want {
+			return fmt.Sprintf("%s exists but is not the main server's library (no matching %s) — likely an unmapped empty folder", dir, MarkerFile)
+		}
+		return ""
+	}
+	if fi, err := os.Stat(cfg.SourceDir); err != nil || !fi.IsDir() {
+		problems = append(problems, fmt.Sprintf("source %s not found on this node", cfg.SourceDir))
+	} else if msg := identity(cfg.SourceDir, cfg.SourceMarker); msg != "" {
+		problems = append(problems, "source "+msg)
+	} else {
+		m.SourceOK = true
+	}
+	dest := cfg.DestDir
+	destMarker := cfg.DestMarker
+	if dest == "" {
+		dest, destMarker = cfg.SourceDir, cfg.SourceMarker // outputs go next to the sources
+	}
+	if fi, err := os.Stat(dest); err != nil || !fi.IsDir() {
+		problems = append(problems, fmt.Sprintf("destination %s not found on this node", dest))
+	} else if msg := identity(dest, destMarker); msg != "" {
+		problems = append(problems, "destination "+msg)
+	} else {
+		m.DestOK = true
+		probe := filepath.Join(dest, ".kyberforge-node-write-test")
+		if f, err := os.Create(probe); err != nil {
+			problems = append(problems, fmt.Sprintf("destination %s is not writable: %v", dest, err))
+		} else {
+			f.Close()
+			os.Remove(probe)
+			m.DestWritable = true
+		}
+	}
+	if len(problems) > 0 {
+		m.Error = strings.Join(problems, "; ") + "."
+	}
+	changed := prev == nil || prev.OK() != m.OK() || prev.Error != m.Error || prev.SourceDir != m.SourceDir || prev.DestDir != m.DestDir
+	if changed {
+		if m.OK() {
+			a.Log.Info("shared mounts verified", "source", m.SourceDir, "dest", dest)
+		} else {
+			a.Log.Error("shared mount check failed; this node will not claim jobs until fixed", "err", m.Error)
+		}
+	}
+	a.hw.Mounts = m
+	a.mountsBad.Store(!m.OK())
+	return changed
 }
 
 func (a *Agent) cleanStaleWorkDirs() {
@@ -175,7 +260,11 @@ func (a *Agent) worker(ctx context.Context, idx int, stop chan struct{}) {
 			return
 		default:
 		}
-		as, err := a.Coord.Claim(ctx, wid)
+		var as *Assignment
+		var err error
+		if !a.mountsBad.Load() {
+			as, err = a.Coord.Claim(ctx, wid)
+		}
 		if err != nil && ctx.Err() == nil {
 			log.Warn("claim failed", "err", err)
 		}
