@@ -77,6 +77,8 @@
 {{end}}
 </div>
 
+{{template "kyberforge" .}}{{/* KyberForge: renders nothing unless KyberForge has pushed */}}
+
 <h2>Waiting to encode ({{len .Queue}})</h2>
 <div class="panel">
 {{if .Queue}}

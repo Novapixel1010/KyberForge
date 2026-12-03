@@ -1,6 +1,10 @@
 services:
   rip-dashboard:
     image: rip-dashboard:latest
+    # Build from the dashbroad/ folder: docker compose -f docker/docker-compose.yml build
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
     container_name: rip
     restart: unless-stopped
     # Run as the user that owns the rip and log folders (check with: id mike)
@@ -18,6 +22,10 @@ services:
       - EJECT=1               # show the Eject button on each drive card
       - STATE_DIR=/data/state # where the Clear buttons remember what was cleared
       - KEEP_DAYS=5           # e.g. 14 = auto-hide finished/failed jobs older than 2 weeks
+      # KyberForge push (optional, off unless KYBERFORGE_TOKEN is set). Use the same
+      # token in KyberForge → Settings → About → External Dashboard Push.
+      # - KYBERFORGE_TOKEN=change-me-to-a-long-random-secret
+      # - KYBERFORGE_STALE=120  # seconds without a push before KyberForge items are hidden
     volumes:
       # host folder : container folder : read-only
       - /home/mike/rip:/data/rip:ro

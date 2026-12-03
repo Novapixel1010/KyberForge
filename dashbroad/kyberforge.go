@@ -22,7 +22,7 @@
 //
 // Every KyberForge encode (there can be several, on different nodes) is also
 // in Status.KyberForge, which templates/kyberforge.html renders when you add
-// {{template "kyberforge" .Data}} to dashboard.html.
+// {{template "kyberforge" .}} to dashboard.html (already done here).
 package main
 
 import (

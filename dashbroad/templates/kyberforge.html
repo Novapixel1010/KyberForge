@@ -1,24 +1,39 @@
 {{/*
-  KyberForge block (optional). Add this line to dashboard.html where it should appear:
-      {{template "kyberforge" .Data}}
-  It lists every KyberForge encode (several nodes can encode at once); the
-  first one is also shown in the normal "Encoding" card automatically.
+  KyberForge block. dashboard.html includes it with {{template "kyberforge" .}}
+  right after the Encoding panel. It renders nothing until KyberForge has pushed.
+  The first KyberForge encode is already shown in the Encoding panel when
+  encode.sh is idle, so this lists the others (several nodes can encode at
+  once) plus a status line.
 */}}
-{{define "kyberforge"}}{{with .KyberForge}}
-<section class="card kyberforge">
-  <h2>KyberForge{{if .Instance}} · {{.Instance}}{{end}}
-    <small>{{if .Stale}}<span class="bad">no push since {{ago .LastPush}}</span>{{else}}updated {{ago .LastPush}}{{end}}
-      · {{.Stats.Waiting}} waiting · {{.Stats.Encoding}} encoding · {{.Stats.NodesOnline}} node(s) online</small></h2>
-  {{if not .Stale}}
-    {{range .Encoding}}
-    <div class="kf-job">
-      <div><b>{{if .Name}}{{.Name}}{{else}}{{.Title}}{{end}}</b> <small>{{.File}}</small></div>
-      <progress max="100" value="{{.Percent}}" style="width:100%"></progress>
-      <div><small>{{.Stage}} · {{pct .Percent}}%
-        {{if ge .ETARemaining 0.0}} · ETC {{hm .ETARemaining}} (≈ {{finishAt .ETARemaining}}){{end}}
-        · node <b>{{.Node}}</b>{{if .Worker}} / {{.Worker}}{{end}}{{if gt .Attempt 1}} · attempt {{.Attempt}}{{end}}</small></div>
-    </div>
-    {{else}}<p><small>No KyberForge encodes running.</small></p>{{end}}
-  {{end}}
-</section>
+{{define "kyberforge"}}{{with .KyberForge}}{{$kf := .}}
+<div class="sec">
+  <h2>KyberForge{{if .Instance}} · {{.Instance}}{{end}}</h2>
+  <span class="small {{if .Stale}}bad-text{{else}}muted{{end}}" title="{{iso .LastPush}}">
+    {{if .Stale}}no update since {{ago .LastPush}}{{else}}updated {{ago .LastPush}}{{end}}
+    · {{.Stats.Encoding}} encoding · {{.Stats.Waiting}} waiting · {{.Stats.NodesOnline}} node{{if ne .Stats.NodesOnline 1}}s{{end}} online
+  </span>
+</div>
+{{if not .Stale}}
+<div class="panel">
+  {{$shown := 0}}
+  <table><tbody>
+  {{range $i, $e := .Encoding}}{{if or (not $kf.ShownInTop) (gt $i 0)}}{{$shown = 1}}
+    <tr>
+      <td style="width:110px"><span class="badge b-busy pulse">{{if eq .Stage "encoding"}}Encoding{{else}}{{.Stage}}{{end}}</span></td>
+      <td>{{if .Name}}<strong>{{.Name}}</strong><div class="muted small">disc: {{.Title}}</div>{{else}}<strong>{{.Title}}</strong>{{end}}
+          <div class="muted small mono">{{.File}}</div></td>
+      <td class="muted small">node <strong>{{.Node}}</strong>{{if .Worker}} / {{.Worker}}{{end}}{{if gt .Attempt 1}} · attempt {{.Attempt}}{{end}}<br>started {{ago .StartedAt}}</td>
+    </tr>
+    <tr><td colspan="3" class="progress-row">
+      <div class="bar"><div style="width:{{pct .Percent}}%"></div></div>
+      <div class="progress-info"><strong>{{pct .Percent}}%</strong>
+        {{if ge .ETARemaining 0.0}}<span>· about <strong>{{hm .ETARemaining}}</strong> left (done ~{{finishAt .ETARemaining}})</span>{{end}}
+        <span class="muted">· {{.Stage}}</span></div>
+    </td></tr>
+  {{end}}{{end}}
+  </tbody></table>
+  {{if not $shown}}<div class="empty small">{{if .Encoding}}The KyberForge encode is shown under Encoding above.{{else}}No KyberForge encodes running.{{end}}
+    {{range $i, $n := .Nodes}}{{if $i}} · {{else}} Nodes: {{end}}{{.Name}} {{if .Online}}({{.ActiveWorkers}}/{{.WorkerSlots}} busy){{else}}<span class="bad-text">offline</span>{{end}}{{end}}</div>{{end}}
+</div>
+{{end}}
 {{end}}{{end}}

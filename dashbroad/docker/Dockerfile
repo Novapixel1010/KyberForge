@@ -2,7 +2,8 @@
 FROM golang:1.23.4-alpine3.21 AS build
 WORKDIR /src
 COPY go.mod ./
-COPY main.go ./
+# all .go files: main.go plus kyberforge.go (KyberForge push ingest)
+COPY *.go ./
 COPY templates ./templates
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /rip-dashboard .
 
