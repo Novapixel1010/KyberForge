@@ -12,21 +12,40 @@ KyberForge. It is kept separate from the KyberForge code base on purpose: it is 
 | `go.mod` | unchanged |
 | `main.go` | 5 small edits, each marked `// KyberForge`: a `KyberForge` field on `Status`, one `mergeKyberForge(...)` call at the end of `buildStatus`, the route, a startup log line, and `page()` also parsing `templates/kyberforge.html` |
 | `kyberforge.go` | **new**: the `POST /api/kyberforge/ingest` handler, the payload types (schema `kyberforge.dashboard.v1`) and the merge logic |
-| `templates/kyberforge.html` | **new**: an optional `{{template "kyberforge" .Data}}` block that lists every KyberForge encode |
+| `templates/kyberforge.html` | **new**: the KyberForge section (other concurrent encodes and a status line) |
+| `templates/dashboard.html` | one line added after the Encoding panel: `{{template "kyberforge" .}}` |
+| `docker/Dockerfile` | `COPY *.go ./` instead of `COPY main.go ./`, so `kyberforge.go` is built too |
+| `docker/docker-compose.yml` | `build:` section, plus commented-out `KYBERFORGE_TOKEN` / `KYBERFORGE_STALE` |
+| `docker/Dockerfile.dockerignore` | renamed from `docker/.dockerignore`, which Docker never read with this layout |
 
 The integration is **off by default**. Without `KYBERFORGE_TOKEN`, the ingest endpoint answers
 `403 ingest_disabled` and everything else behaves exactly as before.
 
-## Setup
+## Build & run (Docker)
 
-1. Copy your existing `templates/` (`layout.html`, `dashboard.html`, `logs.html`, `logview.html`)
-   into `dashbroad/templates/`, next to `kyberforge.html`. Then build as usual (`go build`, or
-   your Dockerfile).
-2. Start the dashboard with a shared secret:
+From the `dashbroad/` folder:
 
-   ```bash
-   KYBERFORGE_TOKEN=some-long-random-secret ./rip-dashboard
-   ```
+```bash
+docker compose -f docker/docker-compose.yml build
+docker compose -f docker/docker-compose.yml up -d
+```
+
+Or without Compose:
+
+```bash
+docker build -f docker/Dockerfile -t rip-dashboard:latest .
+```
+
+The build context must be `dashbroad/`, because the Dockerfile copies `go.mod`, **all `*.go` files**
+(`main.go` and `kyberforge.go`) and `templates/`. `docker/Dockerfile.dockerignore` is the ignore
+file BuildKit uses for that Dockerfile.
+
+Without Docker: `go build -o rip-dashboard .` in this folder.
+
+## Turn on KyberForge push (optional)
+
+1. In `docker/docker-compose.yml`, uncomment `KYBERFORGE_TOKEN` (and optionally
+   `KYBERFORGE_STALE`), set a long random secret, then `up -d` again.
 
    | Env | Default | |
    | --- | --- | --- |
@@ -34,7 +53,7 @@ The integration is **off by default**. Without `KYBERFORGE_TOKEN`, the ingest en
    | `KYBERFORGE_STALE` | `120` | Seconds without a push before KyberForge items are hidden and a warning is shown |
    | `KYBERFORGE_ALLOW_NO_TOKEN` | — | `1` = accept pushes without a token (trusted LAN only) |
 
-3. In KyberForge, open **Settings → About → External Dashboard Push** and:
+2. In KyberForge, open **Settings → About → External Dashboard Push** and:
    - turn it on
    - set the base URL to `http://rip:8085` (or `https://movierip.example.com/`)
    - set the same token
@@ -56,12 +75,10 @@ else has to change:
 Each KyberForge item carries `key` (the file name without its extension), so **real names typed in
 `names.json` apply to KyberForge's items too**.
 
-Several KyberForge nodes can encode at once, but the main card shows one. To list them all, add
-this line to `dashboard.html` where you want it:
-
-```html
-{{template "kyberforge" .Data}}
-```
+Several KyberForge nodes can encode at once. The Encoding panel shows one, and the **KyberForge**
+section right below it (`{{template "kyberforge" .}}` in `dashboard.html`) lists the others with
+their node, progress and ETA, plus a status line (last update, waiting and encoding counts, nodes
+online). Until KyberForge has pushed, the section renders nothing.
 
 `/api/status` also includes the full KyberForge view under `"kyberforge"`: every encode with stage,
 percent, ETA, node and worker, plus nodes, stats and `last_push` / `stale`.
