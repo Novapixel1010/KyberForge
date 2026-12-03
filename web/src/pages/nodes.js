@@ -1,5 +1,6 @@
 import { get, post, del, subscribe } from "../api.js";
 import { esc, icon, attempt, fmtAgo, fmtBytes, copyText, fmtDuration } from "../ui.js";
+import { transferChooserHTML, mountStatusHTML, composeNoteHTML, setTransferMode } from "./transfer.js";
 
 // Node onboarding: generate a one-time token, show ready-to-run snippets,
 // then verify the handshake and first heartbeat live.
@@ -7,10 +8,13 @@ export function mount(el) {
   let wizard = null; // { step, name, serverURL, pairing, token, image, repair, snippetTab, status, node }
   let pollTimer = null;
   let snap = null;
+  let lib = null;
+  get("/settings/library").then((r) => { lib = r.settings; if (snap) renderNodes(); if (wizard) renderWizard(); }).catch(() => {});
 
   el.innerHTML = `<div class="stack">
     <div class="row between wrap gap">
-      <p class="muted">Link more machines to share the queue. Remote nodes stream files from this server, process them locally and upload the results.</p>
+      <p class="muted">Link more machines to share the queue. Each node either transfers files over the network (download, process locally, upload)
+        or reads and writes the library directly through shared mounts — choose per node below.</p>
       <button class="btn primary" data-act="add">${icon("plus")}Add node</button>
     </div>
     <div id="wizard"></div>
@@ -23,6 +27,17 @@ export function mount(el) {
     const w = wizard;
     const name = w.name || "kyberforge-node";
     const slug = name.toLowerCase().replace(/[^a-z0-9-]+/g, "-");
+    const shared = w.transferMode === "shared";
+    const src = lib?.source_dir || "/media/files";
+    const dst = lib?.dest_dir || "/media/movies";
+    const composeMedia = shared ? `
+      # Shared mode: host paths may differ, but the CONTAINER paths (right side)
+      # must be exactly the same as on the main server.
+      - /path/on/this/host/to/queue:${src}
+      - /path/on/this/host/to/output:${dst}` : "";
+    const runMedia = shared ? `
+  -v /path/on/this/host/to/queue:${src} \\
+  -v /path/on/this/host/to/output:${dst} \\` : "";
     return {
       compose: `services:
   ${slug}:
@@ -39,7 +54,7 @@ export function mount(el) {
       - TZ=America/Denver
     volumes:
       - ./${slug}/config:/config
-      - /tmp/${slug}:/tmp/unmanic
+      - /tmp/${slug}:/tmp/unmanic${composeMedia}
     devices:
       - /dev/dri:/dev/dri        # Intel/AMD VAAPI & QSV (remove if absent)
     # NVIDIA: uncomment to use NVENC
@@ -58,13 +73,14 @@ export function mount(el) {
   -e KF_NODE_NAME=${name} \\
   -e PUID=1001 -e PGID=1001 -e TZ=America/Denver \\
   -v $PWD/${slug}/config:/config \\
-  -v /tmp/${slug}:/tmp/unmanic \\
+  -v /tmp/${slug}:/tmp/unmanic \\${runMedia}
   --device /dev/dri:/dev/dri \\
   ${w.image}`,
       binary: `KF_SERVER_URL=${w.serverURL} \\
 KF_PAIR_TOKEN=${w.token} \\
 KF_NODE_NAME=${name} \\
-kyberforge node --data ./kf-node --cache /tmp/kf-node`,
+kyberforge node --data ./kf-node --cache /tmp/kf-node${shared ? `
+# shared mode: this machine must see the library at ${src} and ${dst}` : ""}`,
     };
   }
 
@@ -84,6 +100,9 @@ kyberforge node --data ./kf-node --cache /tmp/kf-node`,
           <label class="field"><span>Node name</span><input id="wzName" value="${esc(w.name)}" placeholder="gpu-box" ${w.repair ? "disabled" : ""}/><small>Shown on job cards and in the high-resolution node selector.</small></label>
           <label class="field"><span>Server URL reachable from the node</span><input id="wzURL" value="${esc(w.serverURL)}" spellcheck="false"/><small>Use this machine's LAN address, not <code>localhost</code>, for remote hosts.</small></label>
         </div>
+        <div class="field"><span>File transfer mode</span>${transferChooserHTML(w.transferMode, "wz_transfer", !!w.repair)}
+          ${w.repair ? `<small>Re-pairing keeps the node's current mode; change it on the node card.</small>` : ""}</div>
+        ${w.transferMode === "shared" ? composeNoteHTML(lib) : ""}
         <div class="form-actions"><button class="btn primary" data-act="gen">${icon("plus")}Generate pairing token</button></div>
       </section>`;
       return;
@@ -106,6 +125,7 @@ kyberforge node --data ./kf-node --cache /tmp/kf-node`,
           <div class="seg">${["compose", "docker", "binary"].map((t) => `<button data-snip="${t}" class="${w.snippetTab === t ? "active" : ""}">${t === "compose" ? "Docker Compose" : t === "docker" ? "docker run" : "Binary"}</button>`).join("")}</div>
           <div class="code-wrap"><pre class="code">${esc(sn[w.snippetTab])}</pre><button class="btn sm copy-btn" data-copy="snippet">${icon("copy")}Copy</button></div>
           <p class="muted small">The token is exchanged for a permanent node key stored in the node's <code>/config/node.json</code>. ${w.repair ? "The old key stops working as soon as the node re-pairs." : ""}</p>
+          ${w.transferMode === "shared" ? `<div class="alert warn small">${icon("alert")}<div>Shared mode: replace the <code>/path/on/this/host/…</code> placeholders with this machine's paths to the same storage. Keep the right-hand container paths exactly as shown — they must match the main server.</div></div>` : ""}
         </div>
         <div class="wz-right">
           <h4>Live handshake</h4>
@@ -142,7 +162,7 @@ kyberforge node --data ./kf-node --cache /tmp/kf-node`,
       wizard.name = el.querySelector("#wzName").value.trim();
       wizard.serverURL = el.querySelector("#wzURL").value.trim().replace(/\/$/, "");
     }
-    const r = await attempt(() => wizard.repair ? post(`/nodes/${wizard.repair}/repair`) : post("/pairing", { name: wizard.name }));
+    const r = await attempt(() => wizard.repair ? post(`/nodes/${wizard.repair}/repair`) : post("/pairing", { name: wizard.name, transfer_mode: wizard.transferMode }));
     wizard.token = r.token;
     wizard.image = r.image;
     wizard.pairing = r;
@@ -153,10 +173,25 @@ kyberforge node --data ./kf-node --cache /tmp/kf-node`,
   }
 
   function startWizard(repairNode) {
-    wizard = { step: 1, name: repairNode?.name || "", serverURL: location.origin, snippetTab: "compose", repair: repairNode?.id || "" };
+    wizard = { step: 1, name: repairNode?.name || "", serverURL: location.origin, snippetTab: "compose", repair: repairNode?.id || "",
+      transferMode: repairNode?.transfer_mode || "network" };
     renderWizard();
     W().scrollIntoView({ behavior: "smooth", block: "start" });
   }
+
+  el.addEventListener("change", async (e) => {
+    const r = e.target;
+    if (r.name === "wz_transfer" && wizard) {
+      wizard.name = el.querySelector("#wzName")?.value.trim() ?? wizard.name;
+      wizard.serverURL = el.querySelector("#wzURL")?.value.trim() ?? wizard.serverURL;
+      wizard.transferMode = r.value;
+      return renderWizard();
+    }
+    if (r.name?.startsWith("tm_")) {
+      const node = snap?.nodes.find((n) => n.id === r.closest("[data-node]")?.dataset.node);
+      if (node) await setTransferMode(node, r.value);
+    }
+  });
 
   el.addEventListener("click", async (e) => {
     const t = e.target.closest("[data-act],[data-copy],[data-snip]");
@@ -193,15 +228,30 @@ kyberforge node --data ./kf-node --cache /tmp/kf-node`,
       <div class="small row gap">${icon("gpu")}${gpus.length ? esc(gpus.join(", ")) : `<span class="muted">no GPU detected</span>`}</div>
       ${hw.hw_encoders?.length ? `<div class="enc-chips"><span class="muted small">FFmpeg HW encoders:</span>${hw.hw_encoders.map((e) => `<span class="chip mini">${esc(e)}</span>`).join("")}</div>` : ""}
       <div class="small muted">Plugins: ${(hw.plugins || []).map((p) => `<code>${esc(p)}</code>`).join(" ") || "none"} · ${esc(hw.ffmpeg_version || "ffmpeg not found")}</div>
+      <div class="node-transfer">
+        <h4>File transfer</h4>
+        ${n.is_local ? `<div class="small muted">${icon("folder")} The built-in node reads and writes the library in place.</div>`
+          : transferChooserHTML(n.transfer_mode || "network", "tm_" + n.id)}
+        ${mountStatusHTML(n)}
+        ${!n.is_local && n.transfer_mode === "shared" ? composeNoteHTML(lib) : ""}
+      </div>
       ${n.is_local ? "" : `<div class="node-actions">
         <button class="btn sm" data-act="repair">${icon("link")}Re-pair</button>
         <button class="btn danger sm" data-act="unlink">${icon("unlink")}Unlink</button></div>`}
     </article>`;
   }
 
+  // Re-render cards only when something visible changed (keeps radio clicks stable).
+  let lastSig = "";
+  function renderNodes(force = true) {
+    const sig = JSON.stringify(snap.nodes.map((n) => [n.id, n.online, n.transfer_mode, n.hardware?.mounts, n.active_workers, n.worker_count, n.workers_enabled, Math.floor(n.last_seen_ts / 30)]));
+    if (!force && sig === lastSig) return;
+    lastSig = sig;
+    el.querySelector("#nodeList").innerHTML = snap.nodes.map(nodeCard).join("");
+  }
   const unsub = subscribe((s) => {
     snap = s;
-    el.querySelector("#nodeList").innerHTML = s.nodes.map(nodeCard).join("");
+    renderNodes(false);
   });
   const tick = setInterval(() => wizard?.step === 2 && renderWizard(), 1000);
   return { unmount() { unsub(); clearTimeout(pollTimer); clearInterval(tick); } };

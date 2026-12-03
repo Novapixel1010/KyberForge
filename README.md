@@ -94,7 +94,39 @@ The token is exchanged for a permanent node key, stored in the node's `/config/n
 **Re-pair** issues a token bound to the existing node and rotates its key. **Unlink** revokes
 the key and returns the node's running jobs to the queue.
 
-A node container only needs `/config` and `/tmp/unmanic`. It doesn't mount the library.
+### File transfer mode (per node)
+
+Choose this per node in **Settings → Nodes** (or on the **Workers** tab), or when adding a node:
+
+| Mode | What happens | Best for |
+| --- | --- | --- |
+| **Transfer files over network** *(default)* | The node downloads the source over HTTP, processes it in its local `/tmp/unmanic` cache and uploads the result. This adds copy time. | Remote or off-site nodes without access to the media storage |
+| **Use shared / mapped directories** | The node reads the queued file and writes the finished file directly through its own mounts. Nothing is downloaded or uploaded. | Nodes that can reach the same storage (NAS, SMB/NFS, WSL) |
+
+> **Container mount paths must match.** In shared mode, the *container* side of each volume
+> mapping (the right side of `host:container`) must be identical on the main server and the
+> node, even when the host paths differ:
+>
+> ```yaml
+> # main server                                  # WSL node
+> - /media/files/.unmanic-queue:/media/files     - /library/.unmanic-queue:/media/files
+> - /media/files/Emby/encode:/media/movies       - /library/Emby/encode:/media/movies
+> ```
+
+To catch mismatches early:
+
+- The main server writes a `.kyberforge-library-id` marker into the source and destination
+  folders.
+- A node in shared mode checks every minute that it sees the same marker at the same container
+  paths, and that the destination is writable.
+- A node that fails the check (for example, an empty folder that exists only because the image
+  created it) does not claim jobs. Its card and the dashboard show the exact reason.
+- The main server also confirms it can see every file a node writes before it marks the job
+  done.
+- Switching a node back to network mode always works.
+
+In network mode, a node container only needs `/config` and `/tmp/unmanic`; it doesn't mount the
+library:
 
 ```bash
 docker run -d --name kf-node --restart unless-stopped \

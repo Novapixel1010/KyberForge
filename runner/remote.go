@@ -192,8 +192,27 @@ func (p *progressReader) Read(b []byte) (int, error) {
 	return n, err
 }
 
-// FetchSource downloads the input file into dir.
+// mappingHint explains the shared-mount requirement in error messages.
+func mappingHint(p string) string {
+	return fmt.Sprintf("in shared mode this node must see %s at exactly the same container path as the main server — "+
+		"make the right side of its host:container volume mappings match (host paths may differ)", p)
+}
+
+// FetchSource makes the input available: in shared mode it is read in place
+// through the node's own mount; otherwise it is downloaded into dir.
 func (r *RemoteCoordinator) FetchSource(ctx context.Context, a *Assignment, dir string, rep plugin.Reporter) (string, error) {
+	if a.TransferMode == store.TransferShared {
+		rep.Stage("reading")
+		st, err := os.Stat(a.SourcePath)
+		if err != nil {
+			return "", fmt.Errorf("source not visible on this node: %v; %s", err, mappingHint(filepath.Dir(a.SourcePath)))
+		}
+		if a.Size > 0 && st.Size() != a.Size {
+			rep.Log("warn", fmt.Sprintf("source size on this node (%d) differs from the main server's scan (%d); the file may still be changing", st.Size(), a.Size))
+		}
+		rep.Log("info", "shared mode: reading source directly from "+a.SourcePath+" (no download)")
+		return a.SourcePath, nil
+	}
 	rep.Stage("downloading")
 	req, err := r.newReq(ctx, http.MethodGet, fmt.Sprintf("/api/v1/node/jobs/%d/source", a.JobID), nil)
 	if err != nil {
@@ -234,8 +253,12 @@ func (r *RemoteCoordinator) FetchSource(ctx context.Context, a *Assignment, dir 
 	return dst, nil
 }
 
-// Deliver uploads the result to the coordinator, which moves it into the library.
+// Deliver returns the result: uploaded to the coordinator in network mode, or
+// written straight into the destination directory in shared mode.
 func (r *RemoteCoordinator) Deliver(ctx context.Context, a *Assignment, res *plugin.Result, rep plugin.Reporter) error {
+	if a.TransferMode == store.TransferShared {
+		return r.deliverShared(ctx, a, res, rep)
+	}
 	q := url.Values{}
 	q.Set("name", res.OutputName)
 	q.Set("note", res.Note)
@@ -269,6 +292,45 @@ func (r *RemoteCoordinator) Deliver(ctx context.Context, a *Assignment, res *plu
 	}
 	defer resp.Body.Close()
 	return checkResp(resp)
+}
+
+type placedReport struct {
+	Path    string `json:"path"`
+	Note    string `json:"note"`
+	Skipped bool   `json:"skipped"`
+}
+
+func (r *RemoteCoordinator) deliverShared(ctx context.Context, a *Assignment, res *plugin.Result, rep plugin.Reporter) error {
+	path := fmt.Sprintf("/api/v1/node/jobs/%d/placed", a.JobID)
+	if res.Skipped {
+		return r.doJSON(ctx, http.MethodPost, path, placedReport{Note: res.Note, Skipped: true}, nil)
+	}
+	name := res.OutputName
+	if name == "" {
+		name = filepath.Base(a.RelPath)
+	}
+	name = filepath.Base(name)
+	if a.DestDir == "" {
+		return errors.New("coordinator did not send a destination directory for shared mode")
+	}
+	rep.Stage("moving")
+	if err := os.MkdirAll(a.DestDir, 0o755); err != nil {
+		return fmt.Errorf("create destination %s: %v; %s", a.DestDir, err, mappingHint(a.DestDir))
+	}
+	dest := filepath.Join(a.DestDir, name)
+	if err := moveFile(res.OutputPath, dest); err != nil {
+		return fmt.Errorf("write output to %s: %v; %s", dest, err, mappingHint(a.DestDir))
+	}
+	rep.Log("info", "shared mode: wrote output directly to "+dest+" (no upload)")
+	if err := r.doJSON(ctx, http.MethodPost, path, placedReport{Path: dest, Note: res.Note}, nil); err != nil {
+		// The coordinator could not confirm the file; don't leave an orphan
+		// it doesn't know about (unless it replaced the source in place).
+		if filepath.Clean(dest) != filepath.Clean(a.SourcePath) {
+			_ = os.Remove(dest)
+		}
+		return err
+	}
+	return nil
 }
 
 // FetchPlugin streams a repository plugin archive from the coordinator.

@@ -512,3 +512,32 @@ pre.code.tall { max-height: 380px; }
 .field-note { display: flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; color: #7dd3fc;
   padding: 5px 10px; border-radius: 8px; background: rgba(56, 189, 248, 0.08); border: 1px solid rgba(56, 189, 248, 0.3); width: fit-content; }
 .field-note code { background: none; border: 0; padding: 0; color: #e0f2fe; font-size: 12.5px; }
+
+/* ---------- per-node file transfer ---------- */
+.transfer-choice { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.tc-option { display: flex; gap: 10px; align-items: flex-start; padding: 12px; border: 1px solid var(--line-2); border-radius: 10px; background: #0d131c; cursor: pointer; }
+.tc-option input { width: 16px; height: 16px; margin-top: 2px; accent-color: var(--blue); flex: none; }
+.tc-option > span { display: flex; flex-direction: column; gap: 4px; }
+.tc-option b { display: inline-flex; gap: 6px; align-items: center; }
+.tc-option small { color: var(--muted); font-size: 12.5px; line-height: 1.5; }
+.tc-option.on { border-color: rgba(56, 189, 248, 0.6); background: rgba(56, 189, 248, 0.06); }
+.mapping-note code { white-space: nowrap; }
+.map-example { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 10px 0 6px; }
+.map-example > div { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border-radius: 8px; background: rgba(0, 0, 0, 0.25); border: 1px solid rgba(251, 191, 36, 0.25); }
+.map-example code { background: none; border: 0; padding: 0; color: #fde68a; }
+.map-example code b { color: #fff; }
+.mount-status { display: flex; flex-direction: column; gap: 4px; padding: 8px 12px; border-radius: 9px; border: 1px solid var(--line-2); font-size: 13px; }
+.mount-status span { display: inline-flex; align-items: center; gap: 4px; }
+.mount-status.ok { border-color: rgba(52, 211, 153, 0.35); background: rgba(52, 211, 153, 0.05); }
+.mount-status.err { border-color: rgba(248, 113, 113, 0.45); background: rgba(248, 113, 113, 0.06); }
+.mount-status.pending { color: var(--muted); }
+.node-transfer { display: flex; flex-direction: column; gap: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.node-transfer h4 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+.node-card .transfer-choice { grid-template-columns: 1fr; }
+.wr-transfer { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 8px; padding-top: 10px; border-top: 1px solid var(--line); }
+.wr-transfer .row { align-items: center; }
+.seg button .icon { width: 13px; height: 13px; margin-right: 4px; }
+@media (max-width: 900px) { .transfer-choice, .map-example { grid-template-columns: 1fr; } }
+.tc-title { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.node-card .map-example { grid-template-columns: 1fr; }
+.node-card .mapping-note code { white-space: normal; word-break: break-all; }
