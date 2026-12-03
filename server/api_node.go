@@ -34,13 +34,13 @@ func (s *Server) nodeAuth(next http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		key, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if !ok || key == "" {
-			writeError(w, 401, "missing node key")
+			writeErrorCode(w, 401, "node_key_missing", "missing node key")
 			return
 		}
 		n, err := s.Store.GetNodeByKeyHash(r.Context(), hashSecret(key))
 		if errors.Is(err, store.ErrNotFound) {
 			s.Log.Warn("rejected node request with unknown key", "remote", clientIP(r), "path", r.URL.Path)
-			writeError(w, 401, "unknown node key: this node was unlinked or re-paired; generate a new pairing token in Settings → Nodes")
+			writeErrorCode(w, 401, "node_key_unknown", "unknown node key: this node was unlinked or re-paired; generate a new pairing token in Settings → Nodes")
 			return
 		}
 		if err != nil {
@@ -63,7 +63,7 @@ func (s *Server) handleNodePair(w http.ResponseWriter, r *http.Request) {
 	p, err := s.Store.GetPairingByHash(ctx, hashSecret(strings.TrimSpace(req.Token)))
 	if errors.Is(err, store.ErrNotFound) {
 		s.Log.Warn("pairing rejected: unknown token", "remote", clientIP(r), "name", req.Name)
-		writeError(w, 401, "invalid pairing token")
+		writeErrorCode(w, 401, "pairing_token_invalid", "invalid pairing token")
 		return
 	}
 	if err != nil {
@@ -72,7 +72,11 @@ func (s *Server) handleNodePair(w http.ResponseWriter, r *http.Request) {
 	}
 	if p.Status != "pending" {
 		s.Log.Warn("pairing rejected: token not pending", "pairing", p.ID, "status", p.Status, "remote", clientIP(r))
-		writeError(w, 401, fmt.Sprintf("pairing token is %s; generate a new one", p.Status))
+		code := "pairing_token_used"
+		if p.Status == "expired" {
+			code = "pairing_token_expired"
+		}
+		writeErrorCode(w, 401, code, fmt.Sprintf("pairing token is %s; generate a new one", p.Status))
 		return
 	}
 	key := "kfn_" + randHex(32)
@@ -203,7 +207,7 @@ func (s *Server) leasedJob(w http.ResponseWriter, r *http.Request) *store.Job {
 		return nil
 	}
 	if j.Status != store.JobRunning || j.NodeID != nodeFrom(r).ID {
-		writeError(w, 409, "job is not leased to this node")
+		writeErrorCode(w, 409, "lease_lost", "job is not leased to this node")
 		return nil
 	}
 	return j
@@ -302,7 +306,7 @@ func (s *Server) handleNodePlaced(w http.ResponseWriter, r *http.Request) {
 	n := nodeFrom(r)
 	if err := s.Sched.FinalizePlaced(r.Context(), n.ID, id, body.Path, body.Note, body.Skipped); err != nil {
 		if errors.Is(err, store.ErrLeaseLost) {
-			writeError(w, 409, err.Error())
+			writeErrorCode(w, 409, "lease_lost", err.Error())
 			return
 		}
 		s.Log.Error("shared-mode output rejected", "job", id, "node", n.Name, "path", body.Path, "err", err)

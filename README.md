@@ -12,6 +12,10 @@ across any number of worker nodes. It ships as one binary with the web UI embedd
   binary. FFmpeg is the standard module; `lz4` and third-party modules are added with
   `kfbuild` (or a Docker build arg). The Plugins tab manages the module selection and generates
   the build commands.
+- **Optional push to an external dashboard** (off by default): KyberForge pushes its
+  waiting/encoding/completed/failed jobs to rip-dashboard or any receiver of the
+  [`kyberforge.dashboard.v1`](api/README.md#external-dashboard-push-apiv1integrationsdashboard)
+  payload. The ready-made rip-dashboard ingest is in [`dashbroad/`](dashbroad/).
 - **Script packages.** Bash/Python plugins from `repo.json` repositories install at runtime and
   sync to every worker node, with no rebuild.
 - **Failures stay visible.** Every failure carries an explicit reason and captured stderr.
@@ -180,7 +184,9 @@ docker run -d --name kf-node --restart unless-stopped \
 - **Settings → Nodes.** The onboarding flow, plus cards for each linked node: online status,
   hardware (CPU, RAM, GPUs, FFmpeg hardware encoders), worker usage, and the re-pair and unlink
   actions.
-- **Settings → About.** Version, commit, build date, Go version, uptime and paths.
+- **Settings → About.** Version, commit, build date, Go version, uptime and paths, plus the
+  **External Dashboard Push** card: enable it, set the base URL and optional bearer token, and use
+  **Test Push**, which shows the exact HTTP status or connection error. Disabled by default.
 
 ## Architecture
 
@@ -276,6 +282,11 @@ type Executor interface {
     Execute(ctx context.Context, t *Task, r Reporter) (*Result, error) // do the work, report stage/progress/logs
 }
 ```
+
+## API
+
+The REST API, the SSE event stream, the node protocol and the dashboard push payload are
+documented in [`api/README.md`](api/README.md).
 
 ## Configuration
 

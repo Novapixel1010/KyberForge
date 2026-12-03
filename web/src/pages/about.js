@@ -1,8 +1,8 @@
-import { get } from "../api.js";
-import { esc, icon } from "../ui.js";
+import { get, put, post } from "../api.js";
+import { esc, icon, fmtAgo, toast } from "../ui.js";
 
 export function mount(el) {
-  el.innerHTML = `<div class="muted pad">Loading…</div>`;
+  el.innerHTML = `<div class="stack"><div id="aboutCard"><div class="muted pad">Loading…</div></div><div id="dashPush"></div></div>`;
   get("/about").then((a) => {
     const b = a.build;
     const rows = [
@@ -16,11 +16,114 @@ export function mount(el) {
       ["Cache directory", `<code>${esc(a.cache_dir)}</code>`],
       ["Library files", Object.entries(a.files || {}).map(([k, v]) => `${esc(k)}: <b>${v}</b>`).join(" · ") || "none scanned yet"],
     ];
-    el.innerHTML = `<section class="card about">
+    el.querySelector("#aboutCard").innerHTML = `<section class="card about">
       <div class="about-head"><img src="/favicon.svg" width="56" height="56" alt=""/><div><h2>Kyber<b>Forge</b></h2>
       <p class="muted">Self-hosted, distributed media &amp; task worker.</p></div></div>
       <dl class="kv wide">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>
-      <p class="muted small">${icon("info")} API: <code>/api/v1</code> · Health: <code>/healthz</code> · Live events: <code>/api/v1/events</code> (SSE)</p>
+      <p class="muted small">${icon("info")} API: <code>/api/v1</code> (documented in <code>api/README.md</code>) · Health: <code>/healthz</code> · Live events: <code>/api/v1/events</code> (SSE)</p>
     </section>`;
-  }).catch((e) => (el.innerHTML = `<div class="alert err">${icon("alert")}<div>${esc(e.message)}</div></div>`));
+  }).catch((e) => (el.querySelector("#aboutCard").innerHTML = `<div class="alert err">${icon("alert")}<div>${esc(e.message)}</div></div>`));
+
+  // ---------- External Dashboard Push ----------
+  const box = el.querySelector("#dashPush");
+  let cfg = null;
+  let testResult = null;
+
+  function resultHTML(r, label) {
+    if (!r) return "";
+    const ok = r.ok;
+    return `<div class="push-result ${ok ? "ok" : "err"}">
+      <div class="row gap wrap">${icon(ok ? "check" : "alert")}<b>${label}: ${ok ? "delivered" : "failed"}</b>
+        ${r.status_code ? `<code>HTTP ${esc(r.status)}</code>` : ""}<span class="muted small">${r.duration_ms} ms · ${r.items} items · ${esc(r.reason)} · ${fmtAgo(Date.parse(r.at) / 1000)}</span></div>
+      ${r.url ? `<div class="small mono muted">POST ${esc(r.url)}</div>` : ""}
+      ${r.error ? `<div class="small mono t-err">${esc(r.error)}</div>` : ""}
+      ${r.body ? `<details class="small"><summary>Response body</summary><pre class="code">${esc(r.body)}</pre></details>` : ""}
+    </div>`;
+  }
+
+  function render() {
+    const c = cfg;
+    box.innerHTML = `<section class="card">
+      <div class="row between wrap gap"><h3>${icon("link")}External Dashboard Push</h3>
+        <span class="chip ${c.enabled ? "green" : ""}">${c.enabled ? "enabled" : "disabled"}</span></div>
+      <p class="muted small">Optional. Pushes KyberForge's queue to an external dashboard such as <b>rip-dashboard</b> — items
+        <i>waiting to encode</i>, active <i>encoding</i> jobs with progress, ETC and node, plus completions and failures — whenever something
+        changes and on a heartbeat, so the dashboard never polls. The dashboard must accept <code>POST ${esc("/api/kyberforge/ingest")}</code>
+        (schema <code>${esc(c.schema)}</code>).</p>
+      <form id="dpForm" class="stack" autocomplete="off">
+        <label class="switch-row"><input type="checkbox" class="switch" name="enabled" ${c.enabled ? "checked" : ""}/>
+          <span><b>Push to an external dashboard</b><small>Disabled by default. Nothing is sent until this is on.</small></span></label>
+        <div class="grid2">
+          <label class="field"><span>Dashboard base URL</span><input name="base_url" value="${esc(c.base_url)}" placeholder="http://rip:8085 or https://movierip.example.com/" spellcheck="false"/>
+            <small>${c.endpoint ? `Pushes to <code>${esc(c.endpoint)}</code>` : "KyberForge appends /api/kyberforge/ingest."}</small></label>
+          <label class="field"><span>Bearer token / API key (optional)</span>
+            <input name="api_key" type="password" placeholder="${c.has_api_key ? `saved (${esc(c.api_key_hint || "set")}) — leave blank to keep` : "none"}" autocomplete="new-password" spellcheck="false"/>
+            <small>Sent as <code>Authorization: Bearer …</code>. Set the same value as <code>KYBERFORGE_TOKEN</code> on the dashboard.
+              ${c.has_api_key ? `<a href="#" data-act="clear-key">Remove saved key</a>` : ""}</small></label>
+        </div>
+        <label class="field" style="max-width:260px"><span>Heartbeat (seconds)</span><input type="number" name="interval_seconds" min="5" value="${c.interval_seconds}"/>
+          <small>Changes are pushed within ~3 s; this is the keep-alive.</small></label>
+        <div class="form-actions">
+          <button type="button" class="btn" data-act="test">${icon("retry")}Test Push</button>
+          <button type="submit" class="btn primary">${icon("check")}Save</button>
+        </div>
+      </form>
+      <div id="dpTest">${resultHTML(testResult, "Test push")}</div>
+      ${c.enabled ? resultHTML(c.last, "Last automatic push") || `<div class="muted small">No automatic push yet.</div>` : ""}
+    </section>`;
+  }
+
+  function formBody(includeKey = true) {
+    const f = new FormData(box.querySelector("#dpForm"));
+    const body = { enabled: f.get("enabled") === "on", base_url: f.get("base_url"), interval_seconds: parseInt(f.get("interval_seconds"), 10) || 30 };
+    const k = f.get("api_key");
+    if (includeKey && k) body.api_key = k; // omitted = keep the saved key
+    return body;
+  }
+
+  async function load() {
+    try {
+      cfg = await get("/integrations/dashboard");
+      if (!box.querySelector("#dpForm input:focus")) render();
+    } catch (e) {
+      box.innerHTML = `<div class="alert err">${icon("alert")}<div>${esc(e.message)}</div></div>`;
+    }
+  }
+
+  box.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      cfg = await put("/integrations/dashboard", formBody());
+      toast(cfg.enabled ? "Dashboard push enabled" : "Dashboard push settings saved (disabled)");
+      render();
+    } catch (err) { toast(err.message, "err"); }
+  });
+  box.addEventListener("click", async (e) => {
+    const t = e.target.closest("[data-act]");
+    if (!t) return;
+    e.preventDefault();
+    if (t.dataset.act === "test") {
+      t.disabled = true;
+      t.innerHTML = `<span class="spinner xs"></span>Testing…`;
+      try {
+        testResult = await post("/integrations/dashboard/test", formBody());
+        toast(testResult.ok ? `Test push delivered (HTTP ${testResult.status_code})` : `Test push failed: ${testResult.error}`, testResult.ok ? "ok" : "err");
+      } catch (err) {
+        testResult = { ok: false, error: err.message, reason: "test", duration_ms: 0, items: 0, at: new Date().toISOString() };
+      }
+      const keep = formBody(false);
+      cfg = { ...cfg, ...keep };
+      render();
+    }
+    if (t.dataset.act === "clear-key") {
+      try {
+        cfg = await put("/integrations/dashboard", { ...formBody(false), api_key: "" });
+        toast("Saved API key removed");
+        render();
+      } catch (err) { toast(err.message, "err"); }
+    }
+  });
+  load();
+  const timer = setInterval(load, 10000);
+  return { unmount() { clearInterval(timer); } };
 }

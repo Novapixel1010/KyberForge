@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/novapixel1010/kyberforge/internal/dashpush"
 	"github.com/novapixel1010/kyberforge/internal/version"
 	"github.com/novapixel1010/kyberforge/runner"
 	"github.com/novapixel1010/kyberforge/runner/plugin"
@@ -150,6 +151,13 @@ func (s *Server) warnings(ctx context.Context, snap *Snapshot) []string {
 	for _, n := range snap.Nodes {
 		if n.Online && !n.IsLocal && n.TransferMode == store.TransferShared && n.Hardware.Mounts != nil && !n.Hardware.Mounts.OK() {
 			out = append(out, fmt.Sprintf("Node %s uses shared directories but its mount check failed, so it won't claim jobs: %s (Settings → Nodes)", n.Name, n.Hardware.Mounts.Error))
+		}
+	}
+	if s.DashPush != nil {
+		if c, err := dashpush.LoadConfig(ctx, s.Store); err == nil && c.Enabled {
+			if last := s.DashPush.Last(); last != nil && !last.OK {
+				out = append(out, "External dashboard push is failing: "+last.Error+" (Settings → About)")
+			}
 		}
 	}
 	if active, err := s.Sched.ActivePlugins(ctx); err == nil {

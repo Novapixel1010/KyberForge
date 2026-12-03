@@ -1,0 +1,24 @@
+{{/*
+  KyberForge block (optional). Add this line to dashboard.html where it should appear:
+      {{template "kyberforge" .Data}}
+  It lists every KyberForge encode (several nodes can encode at once); the
+  first one is also shown in the normal "Encoding" card automatically.
+*/}}
+{{define "kyberforge"}}{{with .KyberForge}}
+<section class="card kyberforge">
+  <h2>KyberForge{{if .Instance}} · {{.Instance}}{{end}}
+    <small>{{if .Stale}}<span class="bad">no push since {{ago .LastPush}}</span>{{else}}updated {{ago .LastPush}}{{end}}
+      · {{.Stats.Waiting}} waiting · {{.Stats.Encoding}} encoding · {{.Stats.NodesOnline}} node(s) online</small></h2>
+  {{if not .Stale}}
+    {{range .Encoding}}
+    <div class="kf-job">
+      <div><b>{{if .Name}}{{.Name}}{{else}}{{.Title}}{{end}}</b> <small>{{.File}}</small></div>
+      <progress max="100" value="{{.Percent}}" style="width:100%"></progress>
+      <div><small>{{.Stage}} · {{pct .Percent}}%
+        {{if ge .ETARemaining 0.0}} · ETC {{hm .ETARemaining}} (≈ {{finishAt .ETARemaining}}){{end}}
+        · node <b>{{.Node}}</b>{{if .Worker}} / {{.Worker}}{{end}}{{if gt .Attempt 1}} · attempt {{.Attempt}}{{end}}</small></div>
+    </div>
+    {{else}}<p><small>No KyberForge encodes running.</small></p>{{end}}
+  {{end}}
+</section>
+{{end}}{{end}}

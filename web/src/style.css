@@ -541,3 +541,9 @@ pre.code.tall { max-height: 380px; }
 .tc-title { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .node-card .map-example { grid-template-columns: 1fr; }
 .node-card .mapping-note code { white-space: normal; word-break: break-all; }
+.push-result { display: flex; flex-direction: column; gap: 4px; margin-top: 12px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line-2); }
+.push-result.ok { border-color: rgba(52, 211, 153, 0.4); background: rgba(52, 211, 153, 0.05); }
+.push-result.ok > .row > .icon { color: var(--green); }
+.push-result.err { border-color: rgba(248, 113, 113, 0.45); background: rgba(248, 113, 113, 0.06); }
+.push-result.err > .row > .icon { color: var(--red); }
+#dashPush h3 { display: flex; gap: 8px; align-items: center; font-size: 15px; }

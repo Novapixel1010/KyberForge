@@ -413,7 +413,7 @@ func (s *Server) handleAddCustomModule(w http.ResponseWriter, r *http.Request) {
 		mod, latest, err := verifyModule(ctx, body.Path)
 		switch {
 		case err != nil && !body.Force:
-			writeJSON(w, 422, map[string]any{"error": err.Error(), "can_force": true})
+			writeJSON(w, 422, map[string]any{"code": "module_not_verified", "message": err.Error(), "error": err.Error(), "status": 422, "can_force": true})
 			return
 		case err != nil:
 			cm.Note = "unverified: " + err.Error()

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/novapixel1010/kyberforge/internal/dashpush"
 	"github.com/novapixel1010/kyberforge/runner"
 	"github.com/novapixel1010/kyberforge/runner/plugin"
 	"github.com/novapixel1010/kyberforge/runner/plugins"
@@ -38,6 +39,7 @@ type Server struct {
 	Registry *plugin.Registry
 	Plugins  *plugins.Manager
 	Builder  *BuildRunner
+	DashPush *dashpush.Pusher
 	Log      *slog.Logger
 	Hub      *Hub
 	WebFS    fs.FS // may be nil when the frontend wasn't built
@@ -51,6 +53,7 @@ func (s *Server) Handler() http.Handler {
 	s.routesNode(mux)
 	s.routesRepos(mux)
 	s.routesBuild(mux)
+	s.routesIntegrations(mux)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, map[string]string{"status": "ok"}) })
 	mux.Handle("/", s.frontend())
 	return s.recoverer(s.logRequests(mux))
@@ -148,8 +151,34 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-func writeError(w http.ResponseWriter, code int, msg string) {
-	writeJSON(w, code, map[string]string{"error": msg})
+// APIError is the body of every non-2xx JSON response. "error" duplicates
+// "message" for clients written against the original {"error": "..."} shape.
+type APIError struct {
+	Code    string `json:"code"`    // stable machine-readable code, e.g. "not_found"
+	Message string `json:"message"` // human-readable reason
+	Error   string `json:"error"`   // same as message (backward compatible)
+	Status  int    `json:"status"`  // HTTP status code
+}
+
+// errorCodes maps HTTP statuses to default error codes.
+var errorCodes = map[int]string{
+	400: "bad_request", 401: "unauthorized", 403: "forbidden", 404: "not_found", 405: "method_not_allowed",
+	409: "conflict", 413: "payload_too_large", 422: "unprocessable", 500: "internal", 502: "bad_gateway", 503: "unavailable",
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeErrorCode(w, status, "", msg)
+}
+
+// writeErrorCode writes an error with a specific code (defaults by status).
+func writeErrorCode(w http.ResponseWriter, status int, code, msg string) {
+	if code == "" {
+		code = errorCodes[status]
+		if code == "" {
+			code = "error"
+		}
+	}
+	writeJSON(w, status, APIError{Code: code, Message: msg, Error: msg, Status: status})
 }
 
 // writeStoreError maps store errors to HTTP status codes.
@@ -158,7 +187,7 @@ func (s *Server) writeStoreError(w http.ResponseWriter, err error) {
 	case errors.Is(err, store.ErrNotFound):
 		writeError(w, 404, "not found")
 	case errors.Is(err, store.ErrLeaseLost):
-		writeError(w, 409, err.Error())
+		writeErrorCode(w, 409, "lease_lost", err.Error())
 	default:
 		s.Log.Error("request failed", "err", err)
 		writeError(w, 500, err.Error())

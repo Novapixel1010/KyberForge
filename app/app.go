@@ -32,6 +32,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/novapixel1010/kyberforge/internal/dashpush"
 	"github.com/novapixel1010/kyberforge/internal/version"
 	"github.com/novapixel1010/kyberforge/runner"
 	"github.com/novapixel1010/kyberforge/runner/modules"
@@ -162,10 +163,14 @@ func runServe(ctx context.Context, log *slog.Logger, args []string) error {
 		return err
 	}
 	scanner := &runner.Scanner{Sched: sched, Log: log.With("component", "scanner")}
+	pusher := dashpush.NewPusher(st, log.With("component", "dashpush"),
+		dashpush.Source{Name: "kyberforge", Instance: *nodeName, Version: v.Version, URL: *publicURL})
+	sched.OnChange = func() { hub.Notify(); pusher.Notify() }
 	srv := &server.Server{
-		Cfg:     server.Config{Addr: *addr, DataDir: *dataDir, CacheDir: *cacheDir, PublicURL: *publicURL, Image: *image},
-		Builder: server.NewBuildRunner(*builderMode, *builderCore, filepath.Join(*dataDir, "builds"), log.With("component", "builder")),
-		Store:   st, Sched: sched, Scanner: scanner, Registry: reg, Plugins: pm, Log: log.With("component", "http"), Hub: hub,
+		Cfg:      server.Config{Addr: *addr, DataDir: *dataDir, CacheDir: *cacheDir, PublicURL: *publicURL, Image: *image},
+		Builder:  server.NewBuildRunner(*builderMode, *builderCore, filepath.Join(*dataDir, "builds"), log.With("component", "builder")),
+		DashPush: pusher,
+		Store:    st, Sched: sched, Scanner: scanner, Registry: reg, Plugins: pm, Log: log.With("component", "http"), Hub: hub,
 		WebFS: web.FS(), Started: time.Now(),
 	}
 	if srv.WebFS == nil {
@@ -185,6 +190,7 @@ func runServe(ctx context.Context, log *slog.Logger, args []string) error {
 	errc := make(chan error, 2)
 	go sched.Run(ctx)
 	go scanner.Run(ctx)
+	go pusher.Run(ctx)
 	go func() { errc <- agent.Run(ctx) }()
 	go func() { errc <- srv.ListenAndServe(ctx) }()
 	select {
