@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/novapixel1010/kyberforge/internal/tlsca"
 	"io"
 	"net/http"
 	"net/url"
@@ -114,7 +115,7 @@ func FetchIndex(ctx context.Context, client *http.Client, repoURL string) (*Inde
 	req.Header.Set("User-Agent", "KyberForge-plugin-repo/1")
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, nil, fmt.Errorf("request failed: %w", err)
+		return nil, nil, fmt.Errorf("request failed: %s", tlsca.Explain(err))
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxIndexBytes+1))

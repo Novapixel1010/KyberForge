@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/novapixel1010/kyberforge/internal/tlsca"
 	"io"
 	"net/http"
 	"net/url"
@@ -132,7 +133,7 @@ func (r *RemoteCoordinator) doJSON(ctx context.Context, method, path string, in,
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := r.Client.Do(req)
 	if err != nil {
-		return err
+		return transportErr(err)
 	}
 	defer resp.Body.Close()
 	if err := checkResp(resp); err != nil {
@@ -220,7 +221,7 @@ func (r *RemoteCoordinator) FetchSource(ctx context.Context, a *Assignment, dir 
 	}
 	resp, err := http.DefaultClient.Do(req) // no overall timeout: files can be large
 	if err != nil {
-		return "", err
+		return "", transportErr(err)
 	}
 	defer resp.Body.Close()
 	if err := checkResp(resp); err != nil {
@@ -288,7 +289,7 @@ func (r *RemoteCoordinator) Deliver(ctx context.Context, a *Assignment, res *plu
 	req.Header.Set("Content-Type", "application/octet-stream")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return err
+		return transportErr(err)
 	}
 	defer resp.Body.Close()
 	return checkResp(resp)
@@ -341,13 +342,22 @@ func (r *RemoteCoordinator) FetchPlugin(ctx context.Context, id string, w io.Wri
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return err
+		return transportErr(err)
 	}
 	defer resp.Body.Close()
 	if err := checkResp(resp); err != nil {
 		return err
 	}
 	_, err = io.Copy(w, io.LimitReader(resp.Body, 200<<20))
+	return err
+}
+
+// transportErr keeps the original error for errors.Is/As but explains TLS
+// verification failures (e.g. a coordinator behind an internal CA).
+func transportErr(err error) error {
+	if msg := tlsca.Explain(err); msg != err.Error() {
+		return fmt.Errorf("%s: %w", msg, err)
+	}
 	return err
 }
 

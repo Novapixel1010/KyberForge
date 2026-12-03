@@ -1,8 +1,32 @@
 import { get, put, post } from "../api.js";
 import { esc, icon, fmtAgo, toast } from "../ui.js";
 
+// Custom root CAs: what is trusted, by whom, and any problems.
+function caHTML(t) {
+  if (!t) return "";
+  const trust = (c) => c.trusted_by === "system"
+    ? `<span class="chip green">${icon("check")}system store</span>`
+    : `<span class="chip amber" title="Trusted by KyberForge's own HTTPS client; the system store could not be updated">KyberForge only</span>`;
+  const rows = t.certs.map((c) => `<tr>
+      <td><b>${esc(c.subject)}</b><div class="muted small mono">${esc(c.source)}</div>${c.problem ? `<div class="small t-err">${esc(c.problem)}</div>` : ""}</td>
+      <td class="small ${c.expired ? "t-err" : ""}">${esc(new Date(c.not_after).toLocaleDateString())}</td>
+      <td>${trust(c)}</td></tr>`).join("");
+  return `<section class="card">
+    <div class="row between wrap gap"><h3 class="row gap">${icon("link")}Custom CA certificates</h3>
+      <span class="muted small">${t.system_roots >= 0 ? `${t.system_roots} system roots` : `<span class="t-err">system roots unavailable</span>`}</span></div>
+    <p class="muted small">Internal HTTPS services (e.g. a dashboard or plugin repository behind a homelab CA) need their root CA trusted.
+      Put the CA's PEM file in <code>./certs</code>, mount it with <code>./certs:/certs:ro</code>, set
+      <code>CUSTOM_CA_CERT=/certs/homelab-root.pem</code> and restart. It is added <i>on top of</i> the public roots, so GitHub and other public endpoints keep working.</p>
+    ${t.errors.map((e) => `<div class="alert err small">${icon("alert")}<div>${esc(e)}</div></div>`).join("")}
+    ${t.warnings.map((w) => `<div class="alert warn small">${icon("alert")}<div>${esc(w)}</div></div>`).join("")}
+    ${t.certs.length ? `<table class="table"><thead><tr><th>Certificate</th><th>Expires</th><th>Trusted by</th></tr></thead><tbody>${rows}</tbody></table>`
+      : `<div class="muted small">No custom CA certificates configured — only the public system roots are trusted.</div>`}
+    <div class="muted small" style="margin-top:8px">${t.custom_ca_cert ? `CUSTOM_CA_CERT=<code>${esc(t.custom_ca_cert)}</code> · ` : ""}${t.ssl_cert_file ? `SSL_CERT_FILE=<code>${esc(t.ssl_cert_file)}</code>` : "SSL_CERT_FILE not set (system bundle)"}</div>
+  </section>`;
+}
+
 export function mount(el) {
-  el.innerHTML = `<div class="stack"><div id="aboutCard"><div class="muted pad">Loading…</div></div><div id="dashPush"></div></div>`;
+  el.innerHTML = `<div class="stack"><div id="aboutCard"><div class="muted pad">Loading…</div></div><div id="caCard"></div><div id="dashPush"></div></div>`;
   get("/about").then((a) => {
     const b = a.build;
     const rows = [
@@ -22,6 +46,7 @@ export function mount(el) {
       <dl class="kv wide">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>
       <p class="muted small">${icon("info")} API: <code>/api/v1</code> (documented in <code>api/README.md</code>) · Health: <code>/healthz</code> · Live events: <code>/api/v1/events</code> (SSE)</p>
     </section>`;
+    el.querySelector("#caCard").innerHTML = caHTML(a.tls);
   }).catch((e) => (el.querySelector("#aboutCard").innerHTML = `<div class="alert err">${icon("alert")}<div>${esc(e.message)}</div></div>`));
 
   // ---------- External Dashboard Push ----------

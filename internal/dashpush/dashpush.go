@@ -8,8 +8,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"github.com/novapixel1010/kyberforge/internal/tlsca"
 	"io"
 	"log/slog"
 	"net/http"
@@ -415,11 +415,7 @@ func (p *Pusher) Push(ctx context.Context, cfg Config, reason string) Result {
 	}
 	resp, err := p.Client.Do(req)
 	if err != nil {
-		var ue *url.Error
-		if errors.As(err, &ue) {
-			err = ue.Err
-		}
-		r.Error = "connection failed: " + err.Error()
+		r.Error = "connection failed: " + tlsca.Explain(err)
 		return r
 	}
 	defer resp.Body.Close()

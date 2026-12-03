@@ -33,6 +33,7 @@ import (
 	"time"
 
 	"github.com/novapixel1010/kyberforge/internal/dashpush"
+	"github.com/novapixel1010/kyberforge/internal/tlsca"
 	"github.com/novapixel1010/kyberforge/internal/version"
 	"github.com/novapixel1010/kyberforge/runner"
 	"github.com/novapixel1010/kyberforge/runner/modules"
@@ -128,6 +129,7 @@ func runServe(ctx context.Context, log *slog.Logger, args []string) error {
 	_ = fs.Parse(args)
 
 	v := version.Get()
+	tlsca.Setup(log.With("component", "tls"))
 	log.Info("starting KyberForge coordinator", "version", v.Version, "commit", v.Commit, "go", v.GoVersion, "data", *dataDir, "cache", *cacheDir)
 	for _, d := range []string{*dataDir, *cacheDir} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
@@ -220,6 +222,7 @@ func runNode(ctx context.Context, log *slog.Logger, args []string) error {
 	_ = fs.Parse(args)
 
 	v := version.Get()
+	tlsca.Setup(log.With("component", "tls"))
 	reg := registry()
 	credPath := filepath.Join(*dataDir, "node.json")
 	creds, err := runner.LoadCredentials(credPath)
