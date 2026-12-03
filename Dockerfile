@@ -90,10 +90,9 @@ COPY --from=build /out/kyberforge /usr/local/bin/kyberforge
 # kfbuild builder pattern don't embed it and fall back to KF_WEB_DIR.
 COPY --from=web /src/web/dist /usr/share/kyberforge/web
 COPY docker/entrypoint.sh /entrypoint.sh
-# Custom root CAs: mount *.crt/*.pem into /usr/local/share/ca-certificates/ or
-# set CUSTOM_CA_CERT (file, directory, list or inline PEM). The entrypoint adds
-# them to the system store (update-ca-certificates) before dropping root, so
-# internal HTTPS and public endpoints both verify.
+# Custom root CA: set CUSTOM_CA_CERT=/certs/homelab-root.pem and mount ./certs:/certs:ro.
+# The entrypoint adds it to the system store (update-ca-certificates) before
+# dropping root, so internal HTTPS and public endpoints both verify.
 RUN chmod 0755 /entrypoint.sh /usr/local/bin/kyberforge
 
 ENV PUID=1000 \

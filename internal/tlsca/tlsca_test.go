@@ -54,7 +54,7 @@ func TestCustomCAAddsToSystemRoots(t *testing.T) {
 	srv.StartTLS()
 	defer srv.Close()
 
-	SystemCADir = t.TempDir() // don't read the host's directory
+	LocalCADir = t.TempDir() // ignore the host's /usr/local/share/ca-certificates
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	client := &http.Client{Timeout: 5 * time.Second} // uses http.DefaultTransport, like KyberForge
 
@@ -90,8 +90,10 @@ func TestCustomCAAddsToSystemRoots(t *testing.T) {
 		t.Fatalf("custom pool lost system roots: %d <= %d", len(pool.Subjects()), st.SystemRoots) //nolint:staticcheck
 	}
 
-	// 3. Inline PEM plus a leaf certificate by mistake: flagged, not fatal.
-	t.Setenv("CUSTOM_CA_CERT", string(caPEM)+string(leafPEM))
+	// 3. One file holding the CA plus a leaf certificate by mistake: flagged, not fatal.
+	bundle := filepath.Join(dir, "bundle.pem")
+	os.WriteFile(bundle, append(append([]byte{}, caPEM...), leafPEM...), 0o644)
+	t.Setenv("CUSTOM_CA_CERT", bundle)
 	st = Setup(log)
 	var problem string
 	for _, c := range st.Certs {
@@ -101,12 +103,40 @@ func TestCustomCAAddsToSystemRoots(t *testing.T) {
 		t.Fatalf("expected leaf to be flagged: %+v", st.Certs)
 	}
 
-	// 4. Garbage input is reported.
-	bad := filepath.Join(dir, "bad.crt")
+	// 4. Anything but one PEM file path is rejected with a clear reason.
+	bad := filepath.Join(dir, "bad.pem")
 	os.WriteFile(bad, []byte("not a cert"), 0o644)
-	t.Setenv("CUSTOM_CA_CERT", bad+","+filepath.Join(dir, "missing.pem"))
+	for value, want := range map[string]string{
+		string(caPEM):                  "must be the path of one PEM file",
+		caFile + "," + bundle:          "must be the path of one PEM file",
+		dir:                            "is a directory",
+		filepath.Join(dir, "nope.pem"): "is ./certs mounted at /certs?",
+		bad:                            "no PEM",
+	} {
+		t.Setenv("CUSTOM_CA_CERT", value)
+		st = Setup(log)
+		if len(st.Errors) != 1 || !strings.Contains(st.Errors[0], want) || len(st.Certs) != 0 {
+			t.Errorf("CUSTOM_CA_CERT=%.40q: want error containing %q, got %v", value, want, st.Errors)
+		}
+	}
+
+	// 5. SSL_CERT_FILE gets a warning pointing at CUSTOM_CA_CERT.
+	t.Setenv("CUSTOM_CA_CERT", "")
+	t.Setenv("SSL_CERT_FILE", caFile)
 	st = Setup(log)
-	if len(st.Errors) != 2 {
-		t.Fatalf("expected 2 errors, got %v", st.Errors)
+	if len(st.Warnings) != 1 || !strings.Contains(st.Warnings[0], "use CUSTOM_CA_CERT") {
+		t.Fatalf("expected SSL_CERT_FILE warning, got %v", st.Warnings)
+	}
+}
+
+func TestWarnsAboutUnusedLocalCADir(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "homelab.crt"), []byte("x"), 0o644)
+	LocalCADir = dir
+	t.Setenv("CUSTOM_CA_CERT", "")
+	t.Setenv("SSL_CERT_FILE", "")
+	st := Setup(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if len(st.Warnings) != 1 || !strings.Contains(st.Warnings[0], "are not used") {
+		t.Fatalf("expected unused-dir warning, got %v", st.Warnings)
 	}
 }

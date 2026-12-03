@@ -283,7 +283,7 @@ type Executor interface {
 }
 ```
 
-## Custom root CAs (internal HTTPS)
+## Custom root CA (internal HTTPS)
 
 If KyberForge talks to HTTPS services that use certificates from your own CA, it needs to trust
 that CA. This covers a dashboard like `https://movierip.example.com`, a private plugin
@@ -294,39 +294,40 @@ connection failed: tls: failed to verify certificate: x509: certificate signed b
 (issued by "CN=Homelab Root CA") — the server's certificate is signed by a CA this KyberForge doesn't trust. …
 ```
 
-Give KyberForge the **root CA** certificate (PEM; `.crt` or `.pem`). This works on the
-coordinator and on worker nodes:
+Put your **root CA** certificate (PEM) in a `certs` folder next to your compose file, mount it
+read-only, and point `CUSTOM_CA_CERT` at it. This works on the coordinator and on worker nodes:
 
 ```yaml
     environment:
-      - CUSTOM_CA_CERT=/certs/homelab-root.pem          # a file, a directory, a comma-separated list, or the PEM text
+      - CUSTOM_CA_CERT=/certs/homelab-root.pem
     volumes:
       - ./certs:/certs:ro
-      # or simply:
-      # - ./certs/homelab-root.crt:/usr/local/share/ca-certificates/homelab-root.crt:ro
 ```
 
-How it is applied:
+That is the only setting.
 
-- **At container start, as root,** the entrypoint validates each certificate (logging its subject
-  and expiry) and adds it to the system store with `update-ca-certificates`.
-  - **Public roots are kept**, so GitHub plugin repositories, proxy.golang.org and other public
-    HTTPS endpoints keep working.
-  - `.pem` and `.cer` files mounted into `/usr/local/share/ca-certificates/` are imported too;
-    `update-ca-certificates` normally ignores them.
-- **`SSL_CERT_FILE`:** on its own it makes Go trust *only* that file, which breaks public HTTPS. If it
-  points at your CA, the entrypoint merges it into the system bundle and re-points
-  `SSL_CERT_FILE` there.
-- **Non-root or read-only containers** (`user:`, `read_only: true`, read-only CA mounts): the
-  entrypoint builds a merged bundle (system roots plus your CAs) at `/config/ca-bundle.pem` and
-  points `SSL_CERT_FILE` at it.
-- **KyberForge itself** also adds `CUSTOM_CA_CERT` on top of the system roots, so the same setting
-  works outside Docker (bare-metal or kfbuild binaries).
-- **Settings → About → Custom CA certificates** lists each CA, its expiry, and whether it is trusted
-  by the system store or only by KyberForge. Problems also appear as dashboard warnings: an
-  unreadable file, a DER file that needs converting, an expired CA, or a server certificate given
-  instead of the CA.
+- **Several CAs:** put them all in that one PEM file.
+- **DER files:** convert first with
+  `openssl x509 -inform der -in ca.cer -out certs/homelab-root.pem`.
 
+What happens at startup:
+
+- The entrypoint checks each certificate in the file (logging its subject and expiry), then adds it
+  to the system store with `update-ca-certificates` before dropping root.
+- **The public roots are kept**, so GitHub plugin repositories, proxy.golang.org and other public
+  HTTPS endpoints keep working.
+- If the container runs non-root (`user:`) or with `read_only: true`, the same setting is applied
+  through a merged bundle at `/config/ca-bundle.pem` instead.
+- **Settings → About → Custom CA certificates** shows the CA, its expiry, and whether it is trusted.
+  These mistakes are reported there and as dashboard warnings:
+  - a wrong path
+  - a directory instead of a file
+  - a DER file
+  - an expired CA
+  - a server certificate instead of the CA
+- Don't set `SSL_CERT_FILE` yourself: it *replaces* the public roots. KyberForge warns if it is set.
+
+## API
 ## API
 
 The REST API, the SSE event stream, the node protocol and the dashboard push payload are
@@ -347,7 +348,7 @@ documented in [`api/README.md`](api/README.md).
 | `KF_BUILDER` | `off` | `local` enables **Build now** in the UI (requires Go 1.24+ on PATH) |
 | `KF_BUILDER_CORE_DIR` | — | build from a local KyberForge checkout instead of the module proxy |
 | `KF_WEB_DIR` | `/usr/share/kyberforge/web` | UI files used when the binary has no embedded UI (kfbuild proxy builds) |
-| `CUSTOM_CA_CERT` | — | extra root CA(s) to trust on top of the system roots: file, directory, comma-separated list or inline PEM (see [Custom root CAs](#custom-root-cas-internal-https)) |
+| `CUSTOM_CA_CERT` | — | path of a PEM file with your root CA (e.g. `/certs/homelab-root.pem` with `./certs:/certs:ro`), trusted on top of the public roots (see [Custom root CA](#custom-root-ca-internal-https)) |
 | `KF_DEFAULT_REPO` | official repo URL | default plugin repository (`/config/plugins` holds installed packages) |
 | `KF_FFMPEG`, `KF_FFPROBE` | from `PATH` | override binary paths |
 | `PUID`, `PGID`, `TZ` | `1000`, `1000`, `Etc/UTC` | container user and timezone |

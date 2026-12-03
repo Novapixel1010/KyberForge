@@ -1,17 +1,17 @@
-// Package tlsca makes KyberForge trust custom (homelab) root CAs in addition
-// to the system roots, reports which custom CAs are trusted, and turns TLS
+// Package tlsca makes KyberForge trust a custom (homelab) root CA in addition
+// to the system roots, reports whether it is trusted, and turns TLS
 // verification failures into actionable messages.
 //
-// Sources (all optional):
+// There is exactly one way to configure it:
 //
-//	CUSTOM_CA_CERT   a PEM file, a directory of .crt/.pem files, a comma-separated
-//	                 list of those, or the PEM text itself
-//	/usr/local/share/ca-certificates/**/*.crt|*.pem   (the Docker entrypoint also
-//	                 imports these into the system store with update-ca-certificates)
+//	environment:
+//	  - CUSTOM_CA_CERT=/certs/homelab-root.pem   # one PEM file; put several CAs in it if needed
+//	volumes:
+//	  - ./certs:/certs:ro
 //
-// Unlike SSL_CERT_FILE, which makes Go trust *only* that file, these CAs are
-// added on top of the system roots, so internal services and public HTTPS
-// endpoints (GitHub plugin repositories, proxy.golang.org) both keep working.
+// The CA is added on top of the system roots (unlike SSL_CERT_FILE, which makes
+// Go trust only that file), so internal services and public HTTPS endpoints
+// (GitHub plugin repositories, proxy.golang.org) both keep working.
 package tlsca
 
 import (
@@ -22,7 +22,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -34,8 +33,9 @@ import (
 	"time"
 )
 
-// SystemCADir is where Debian/Ubuntu keep local CA certificates.
-var SystemCADir = "/usr/local/share/ca-certificates"
+// LocalCADir is where people often mount CAs on Debian/Ubuntu; KyberForge
+// doesn't read it (CUSTOM_CA_CERT is the one supported option) but warns.
+var LocalCADir = "/usr/local/share/ca-certificates"
 
 // DefaultBundle is the system bundle Go reads on Debian/Ubuntu.
 const DefaultBundle = "/etc/ssl/certs/ca-certificates.crt"
@@ -83,58 +83,31 @@ type pemSource struct {
 	data []byte
 }
 
-// collect gathers PEM data from CUSTOM_CA_CERT and the local CA directory.
+// collect reads the PEM file named by CUSTOM_CA_CERT.
 func collect(env string, st *Status) []pemSource {
-	var out []pemSource
-	addFile := func(p string) {
-		b, err := os.ReadFile(p)
-		if err != nil {
-			st.Errors = append(st.Errors, fmt.Sprintf("cannot read CA file %s: %v", p, err))
-			return
-		}
-		out = append(out, pemSource{p, b})
+	p := strings.TrimSpace(env)
+	if p == "" {
+		return nil
 	}
-	addDir := func(dir string, quiet bool) {
-		_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-			if err != nil {
-				if !quiet {
-					st.Errors = append(st.Errors, fmt.Sprintf("cannot read CA directory %s: %v", dir, err))
-				}
-				return nil
-			}
-			if d.IsDir() {
-				return nil
-			}
-			if ext := strings.ToLower(filepath.Ext(p)); ext == ".crt" || ext == ".pem" || ext == ".cer" {
-				addFile(p)
-			}
-			return nil
-		})
+	if strings.Contains(p, "-----BEGIN") || strings.Contains(p, ",") {
+		st.Errors = append(st.Errors, "CUSTOM_CA_CERT must be the path of one PEM file (e.g. /certs/homelab-root.pem in a folder mounted with ./certs:/certs:ro); to trust several CAs, put them all in that file")
+		return nil
 	}
-	env = strings.TrimSpace(env)
+	fi, err := os.Stat(p)
 	switch {
-	case env == "":
-	case strings.Contains(env, "-----BEGIN"):
-		out = append(out, pemSource{"CUSTOM_CA_CERT (inline PEM)", []byte(env)})
-	default:
-		for _, p := range strings.Split(env, ",") {
-			p = strings.TrimSpace(p)
-			if p == "" {
-				continue
-			}
-			fi, err := os.Stat(p)
-			switch {
-			case err != nil:
-				st.Errors = append(st.Errors, fmt.Sprintf("CUSTOM_CA_CERT: %s: %v", p, err))
-			case fi.IsDir():
-				addDir(p, false)
-			default:
-				addFile(p)
-			}
-		}
+	case err != nil:
+		st.Errors = append(st.Errors, fmt.Sprintf("CUSTOM_CA_CERT=%s: %v (is ./certs mounted at /certs?)", p, err))
+		return nil
+	case fi.IsDir():
+		st.Errors = append(st.Errors, fmt.Sprintf("CUSTOM_CA_CERT=%s is a directory; point it at the PEM file inside, e.g. %s/homelab-root.pem", p, strings.TrimRight(p, "/")))
+		return nil
 	}
-	addDir(SystemCADir, true)
-	return out
+	b, err := os.ReadFile(p)
+	if err != nil {
+		st.Errors = append(st.Errors, fmt.Sprintf("cannot read CUSTOM_CA_CERT=%s: %v", p, err))
+		return nil
+	}
+	return []pemSource{{p, b}}
 }
 
 func fingerprint(c *x509.Certificate) string {
@@ -142,17 +115,28 @@ func fingerprint(c *x509.Certificate) string {
 	return hex.EncodeToString(s[:])
 }
 
-// Setup loads custom CAs, adds them to http.DefaultTransport on top of the
+// Setup loads the custom CA, adds them to http.DefaultTransport on top of the
 // system roots and records a status for the UI. It is safe to call once at
 // startup; all KyberForge HTTP clients use the default transport.
 func Setup(log *slog.Logger) Status {
 	st := &Status{CustomCAEnv: os.Getenv("CUSTOM_CA_CERT"), SSLCertFile: os.Getenv("SSL_CERT_FILE"), SSLCertDir: os.Getenv("SSL_CERT_DIR"),
 		Certs: []Cert{}, Errors: []string{}, Warnings: []string{}}
 	if strings.Contains(st.CustomCAEnv, "-----BEGIN") {
-		st.CustomCAEnv = "(inline PEM)"
+		st.CustomCAEnv = "(PEM text — not supported, use a file path)"
 	}
 	if f := st.SSLCertFile; f != "" && f != DefaultBundle && os.Getenv("KF_CA_BUNDLE_MERGED") != "1" {
-		st.Warnings = append(st.Warnings, fmt.Sprintf("SSL_CERT_FILE=%s replaces the system roots for Go programs; if it holds only your CA, public HTTPS (GitHub, proxy.golang.org) fails. Prefer CUSTOM_CA_CERT, which adds to the system roots (the Docker entrypoint merges SSL_CERT_FILE automatically).", f))
+		st.Warnings = append(st.Warnings, fmt.Sprintf("SSL_CERT_FILE=%s is set: it replaces the system roots, so if it holds only your CA, public HTTPS (GitHub, proxy.golang.org) fails. Remove it and use CUSTOM_CA_CERT=/certs/<your-ca>.pem instead, which adds to the system roots.", f))
+	}
+	if m, _ := filepath.Glob(filepath.Join(LocalCADir, "*")); len(m) > 0 {
+		var stray []string
+		for _, f := range m {
+			if fi, err := os.Stat(f); err == nil && !fi.IsDir() {
+				stray = append(stray, f)
+			}
+		}
+		if len(stray) > 0 {
+			st.Warnings = append(st.Warnings, fmt.Sprintf("certificates in %s are not used (%s); use CUSTOM_CA_CERT=/certs/<your-ca>.pem with ./certs:/certs:ro instead", LocalCADir, strings.Join(stray, ", ")))
+		}
 	}
 	sys, err := x509.SystemCertPool()
 	if err != nil || sys == nil {
@@ -205,7 +189,7 @@ func Setup(log *slog.Logger) Status {
 			st.Certs = append(st.Certs, ci)
 		}
 		if found == 0 {
-			st.Errors = append(st.Errors, fmt.Sprintf("%s: no PEM \"CERTIFICATE\" blocks found (DER files must be converted: openssl x509 -inform der -in ca.cer -out ca.crt)", src.name))
+			st.Errors = append(st.Errors, fmt.Sprintf("%s: no PEM \"CERTIFICATE\" blocks found (convert a DER file first: openssl x509 -inform der -in ca.cer -out homelab-root.pem)", src.name))
 		}
 	}
 	sort.SliceStable(st.Certs, func(i, j int) bool { return st.Certs[i].Subject < st.Certs[j].Subject })
@@ -262,7 +246,7 @@ func Explain(err error) string {
 			issuer = " (issued by \"" + unknown.Cert.Issuer.String() + "\")"
 		}
 		return msg + issuer + " — the server's certificate is signed by a CA this KyberForge doesn't trust. " +
-			"Mount your root CA into /usr/local/share/ca-certificates/ or set CUSTOM_CA_CERT=/path/to/ca.pem, then restart (Settings → About shows which CAs are trusted)."
+			"Put your root CA in ./certs, mount it with ./certs:/certs:ro and set CUSTOM_CA_CERT=/certs/homelab-root.pem, then restart (Settings → About shows whether it is trusted)."
 	case errors.As(err, &invalid):
 		switch invalid.Reason {
 		case x509.Expired:

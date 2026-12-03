@@ -21,13 +21,14 @@ services:
       - TZ=America/Denver
       # - KF_PUBLIC_URL=http://192.168.1.10:8888   # URL remote nodes use in onboarding snippets
       # - KF_LOG_FORMAT=json
-      # Internal HTTPS (homelab CA)? Trust your root CA in addition to the public roots:
+      # Internal HTTPS (homelab CA)? Trust your root CA in addition to the public roots
+      # (and add the ./certs:/certs:ro volume below):
       # - CUSTOM_CA_CERT=/certs/homelab-root.pem
     volumes:
       - ./config:/config                 # SQLite DB, node keys, plugin configs
       - /tmp/unmanic:/tmp/unmanic        # transcode scratch cache
       - /path/to/library:/media/files    # source / watch folder
       - /path/to/finished:/media/movies  # finished output folder
-      # - ./certs/homelab-root.crt:/usr/local/share/ca-certificates/homelab-root.crt:ro  # or mount CAs here (.crt/.pem)
+      # - ./certs:/certs:ro               # folder with homelab-root.pem (for CUSTOM_CA_CERT)
     devices:
       - /dev/dri:/dev/dri                # Intel/AMD GPU (remove this line on hosts without /dev/dri)

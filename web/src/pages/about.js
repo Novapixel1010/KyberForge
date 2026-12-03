@@ -6,7 +6,7 @@ function caHTML(t) {
   if (!t) return "";
   const trust = (c) => c.trusted_by === "system"
     ? `<span class="chip green">${icon("check")}system store</span>`
-    : `<span class="chip amber" title="Trusted by KyberForge's own HTTPS client only; tools it runs (go, ffmpeg) use the system store">KyberForge only</span>`;
+    : `<span class="chip amber" title="Trusted by KyberForge's own HTTPS client; the system store could not be updated">KyberForge only</span>`;
   const rows = t.certs.map((c) => `<tr>
       <td><b>${esc(c.subject)}</b><div class="muted small mono">${esc(c.source)}</div>${c.problem ? `<div class="small t-err">${esc(c.problem)}</div>` : ""}</td>
       <td class="small ${c.expired ? "t-err" : ""}">${esc(new Date(c.not_after).toLocaleDateString())}</td>
@@ -15,8 +15,8 @@ function caHTML(t) {
     <div class="row between wrap gap"><h3 class="row gap">${icon("link")}Custom CA certificates</h3>
       <span class="muted small">${t.system_roots >= 0 ? `${t.system_roots} system roots` : `<span class="t-err">system roots unavailable</span>`}</span></div>
     <p class="muted small">Internal HTTPS services (e.g. a dashboard or plugin repository behind a homelab CA) need their root CA trusted.
-      Mount it into <code>/usr/local/share/ca-certificates/</code> (<code>.crt</code> or <code>.pem</code>) or set <code>CUSTOM_CA_CERT</code>
-      to a file, directory or the PEM text, then restart. Custom CAs are added <i>on top of</i> the public roots, so GitHub and other public endpoints keep working.</p>
+      Put the CA's PEM file in <code>./certs</code>, mount it with <code>./certs:/certs:ro</code>, set
+      <code>CUSTOM_CA_CERT=/certs/homelab-root.pem</code> and restart. It is added <i>on top of</i> the public roots, so GitHub and other public endpoints keep working.</p>
     ${t.errors.map((e) => `<div class="alert err small">${icon("alert")}<div>${esc(e)}</div></div>`).join("")}
     ${t.warnings.map((w) => `<div class="alert warn small">${icon("alert")}<div>${esc(w)}</div></div>`).join("")}
     ${t.certs.length ? `<table class="table"><thead><tr><th>Certificate</th><th>Expires</th><th>Trusted by</th></tr></thead><tbody>${rows}</tbody></table>`
