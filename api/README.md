@@ -166,6 +166,7 @@ es.addEventListener("snapshot", (e) => render(JSON.parse(e.data)));
   "error": "",
   "output_path": "",
   "output_size": 0,
+  "outputs": [],
   "note": "",
   "created_ts": 1796274922,
   "started_ts": 1796274925,
@@ -182,6 +183,8 @@ es.addEventListener("snapshot", (e) => render(JSON.parse(e.data)));
 | `node_id`, `node_name`, `worker_id` | The node and worker currently holding the job, or the last one that held it. |
 | `error` | Explicit failure reason, e.g. `ffmpeg exited with code 8: Error splitting the argument list: Option not found`. On a re-queued job it holds the previous attempt's reason. |
 | `log_tail` | Up to 32 KB of captured stderr. Only included by `GET /jobs/{id}`. |
+| `output_path`, `output_size` | The main (primary) output. Kept for compatibility. |
+| `outputs` | Every file delivered by the job, primary first: `[{"role":"primary","path","size","width","height","codec"}, {"role":"secondary","path":"/media/movies/Movie.compat.mp4","size":851968,"width":1280,"height":720,"codec":"h264","downscaled":true,"note":"h264 1280x720 (libx264) in 41s, downscaled"}]`. `downscaled` is only `true` for a copy scaled down to a target size. Empty until the job completes, and for skipped jobs. |
 | `note` | Completion summary, e.g. `h264 → hevc 1280x720 (libx265) in 1s, 2.89x · 2.3 MiB → 493.1 KiB (-79%)`. |
 | `high_res` | The file meets the 1080p threshold, so the high-res node restriction applies to it. |
 
@@ -525,9 +528,10 @@ are missing or outdated from `GET /node/plugins/{id}/archive` and check the arch
 | `POST /node/claim` `{"worker_id":"w1"}` | Leases the next eligible job for 60 s, or returns `{}` if there is none. A job is eligible when its plugin is enabled and present on this node, its high-res restriction allows this node, and (in shared mode) the node's mount check passed. |
 | `POST /node/jobs/{id}/progress` `{"stage","progress","logs":[{"level","message"}]}` | Reports progress and extends the lease. The response is `{"cancel": bool}`. A `409 lease_lost` means the node must abandon the job. |
 | `GET /node/jobs/{id}/source` | Network mode: download the input (supports `Range`). |
-| `PUT /node/jobs/{id}/result?name=&note=&skipped=` | Network mode: upload the output as the raw body. KyberForge moves it into the library. |
-| `POST /node/jobs/{id}/placed` `{"path","note","skipped"}` | Shared mode: the node already wrote the output to `path`. KyberForge checks that the path belongs to this job and that it can see the file there. Otherwise it returns `422` and explains the mount mapping rule. |
-| `POST /node/jobs/{id}/fail` `{"reason","log_tail","cancelled"}` | Reports a failure or cancellation with its explicit reason and stderr. |
+| `PUT /node/jobs/{id}/artifact?role=&name=&note=&codec=&width=&height=&downscaled=` | Network mode: upload an additional output (e.g. `role=secondary`) as the raw body *before* the result. KyberForge stages it for this node and attempt only. |
+| `PUT /node/jobs/{id}/result?name=&note=&skipped=&width=&height=&codec=` | Network mode: upload the primary output as the raw body. KyberForge moves the staged artifacts and then the primary into the library. Delivery is all-or-nothing: if any move fails, files already moved are removed and the job fails. |
+| `POST /node/jobs/{id}/placed` `{"path","note","skipped","width","height","codec","extra":[{"role","path","note","width","height","codec","downscaled"}]}` | Shared mode: the node already wrote the outputs. KyberForge checks that each path belongs to this job and that it can see each file there. Otherwise it returns `422` and explains the mount mapping rule; the node then removes the files it wrote. |
+| `POST /node/jobs/{id}/fail` `{"reason","log_tail","cancelled"}` | Reports a failure or cancellation with its explicit reason and stderr. Staged artifacts are discarded. |
 
 The claim response (an assignment):
 
@@ -693,6 +697,9 @@ X-KyberForge-Schema: kyberforge.dashboard.v1
       "path": "/media/files/7000077244_1_20261119_021405.mkv",
       "output_path": "/media/movies/7000077244_1_20261119_021405.mkv",
       "output_size": 504934,
+      "outputs": [
+        { "role": "primary", "path": "/media/movies/7000077244_1_20261119_021405.mkv", "size": 504934, "width": 1280, "height": 720, "codec": "hevc" }
+      ],
       "size": 2411520,
       "status": "completed",
       "node": "forge-main",
@@ -752,7 +759,7 @@ The dashboard side of this contract is implemented in [`../dashbroad/kyberforge.
 | Method & path | Purpose |
 | --- | --- |
 | `GET /settings/library` · `PUT /settings/library` | Source and destination directories, scan interval, minimum file age, delete-source, retry budget, resolution filter (`min_height` / `min_width`) and the high-res node restriction. The response includes `warnings` (inaccessible or unwritable directories, etc.). |
-| `GET /plugins` · `PATCH /plugins/{id}` `{enabled,priority,config}` · `POST /plugins/{id}/install` · `POST /plugins/{id}/uninstall` | Installed plugins, with schema-driven `fields`, resolved `config`, `supported_by` / `pending_nodes` / `node_errors` per node, and `update_version`. |
+| `GET /plugins` · `PATCH /plugins/{id}` `{enabled,priority,config}` · `POST /plugins/{id}/install` · `POST /plugins/{id}/uninstall` | Installed plugins, with schema-driven `fields`, resolved `config`, `supported_by` / `pending_nodes` / `node_errors` per node, and `update_version`. `PATCH` returns `400` when the config fails the schema or the plugin's own checks, e.g. `Secondary output: the file-name suffix can't be empty …`. |
 | `GET /repos` · `POST /repos` `{url}` · `DELETE /repos/{id}` · `POST /repos/refresh` `{id?}` · `GET /repos/plugins` · `POST /plugins/install` `{repo_id,plugin_id}` | Script-package marketplace. Refresh results carry the exact HTTP status or JSON parse location of any failure. |
 | `GET /build` · `POST /build/plan/select` `{path,selected,version,replace}` · `POST /build/plan/reset` · `GET /build/generate?core_version=` · `POST /build/modules` · `DELETE /build/modules?path=` · `POST /build/runs` · `GET /build/runs/{id}?since=N` · `POST /build/runs/{id}/cancel` | Compiled Go modules (xcaddy-style): the running build versus the plan, pending changes, `kfbuild` / Dockerfile / Compose snippets, and the optional in-app builder with a live log and exit status. |
 | `GET /about` | Version, commit, build date, Go version, uptime, directories and library file counts. |

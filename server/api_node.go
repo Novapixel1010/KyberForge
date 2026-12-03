@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/novapixel1010/kyberforge/runner"
 	"github.com/novapixel1010/kyberforge/store"
@@ -26,6 +28,7 @@ func (s *Server) routesNode(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/node/jobs/{id}/fail", s.nodeAuth(s.handleNodeFail))
 	mux.Handle("GET /api/v1/node/jobs/{id}/source", s.nodeAuth(s.handleNodeSource))
 	mux.Handle("PUT /api/v1/node/jobs/{id}/result", s.nodeAuth(s.handleNodeResult))
+	mux.Handle("PUT /api/v1/node/jobs/{id}/artifact", s.nodeAuth(s.handleNodeArtifact))
 	mux.Handle("POST /api/v1/node/jobs/{id}/placed", s.nodeAuth(s.handleNodePlaced))
 }
 
@@ -187,6 +190,7 @@ func (s *Server) handleNodeFail(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, err.Error())
 		return
 	}
+	s.staged.discard(id) // uploaded extras of a failed/cancelled job are never delivered
 	if err := s.Sched.Fail(r.Context(), nodeFrom(r).ID, id, f); err != nil {
 		s.writeStoreError(w, err)
 		return
@@ -233,36 +237,83 @@ func (s *Server) handleNodeSource(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, filepath.Base(j.SourcePath), st.ModTime(), f)
 }
 
-func (s *Server) handleNodeResult(w http.ResponseWriter, r *http.Request) {
-	j := s.leasedJob(w, r)
-	if j == nil {
-		return
+// staged holds extra outputs (e.g. secondary copies) uploaded by network-mode
+// nodes until the job's final result call commits them. Entries belong to one
+// node and attempt; a retry on another node discards a previous attempt's files.
+type staged struct {
+	mu   sync.Mutex
+	jobs map[int64]*stagedSet
+}
+
+type stagedSet struct {
+	node    string
+	attempt int
+	items   []runner.Artifact
+}
+
+func (st *staged) add(j *store.Job, a runner.Artifact) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.jobs == nil {
+		st.jobs = map[int64]*stagedSet{}
 	}
-	n := nodeFrom(r)
-	q := r.URL.Query()
-	name := filepath.Base(q.Get("name"))
-	if q.Get("name") == "" {
-		name = ""
-	}
-	skipped := q.Get("skipped") == "true"
-	if skipped {
-		if err := s.Sched.Finalize(r.Context(), n.ID, j.ID, "", name, q.Get("note"), true); err != nil {
-			s.writeStoreError(w, err)
-			return
+	cur := st.jobs[j.ID]
+	if cur != nil && (cur.node != j.NodeID || cur.attempt != j.Attempts) {
+		for _, old := range cur.items {
+			_ = os.Remove(old.Path)
 		}
-		writeJSON(w, 200, map[string]bool{"ok": true})
-		return
+		cur = nil
 	}
+	if cur == nil {
+		cur = &stagedSet{node: j.NodeID, attempt: j.Attempts}
+		st.jobs[j.ID] = cur
+	}
+	cur.items = append(cur.items, a)
+}
+
+// take removes and returns the staged artifacts of the job's current attempt.
+func (st *staged) take(j *store.Job) []runner.Artifact {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	cur := st.jobs[j.ID]
+	delete(st.jobs, j.ID)
+	if cur == nil {
+		return nil
+	}
+	if cur.node != j.NodeID || cur.attempt != j.Attempts {
+		for _, old := range cur.items {
+			_ = os.Remove(old.Path)
+		}
+		return nil
+	}
+	return cur.items
+}
+
+// discard deletes staged files of a job (failure, cancel, skip).
+func (st *staged) discard(id int64) {
+	st.mu.Lock()
+	cur := st.jobs[id]
+	delete(st.jobs, id)
+	st.mu.Unlock()
+	if cur != nil {
+		for _, a := range cur.items {
+			_ = os.Remove(a.Path)
+		}
+	}
+}
+
+// receiveUpload streams the request body into the uploads directory.
+func (s *Server) receiveUpload(w http.ResponseWriter, r *http.Request, j *store.Job, kind string) (string, bool) {
 	dir := filepath.Join(s.Cfg.CacheDir, "uploads")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		writeError(w, 500, err.Error())
-		return
+		return "", false
 	}
-	tmp := filepath.Join(dir, fmt.Sprintf("job-%d-%s.upload", j.ID, randHex(4)))
+	tmp := filepath.Join(dir, fmt.Sprintf("job-%d-%s-%s.upload", j.ID, kind, randHex(4)))
 	f, err := os.Create(tmp)
 	if err != nil {
 		writeError(w, 500, err.Error())
-		return
+		return "", false
 	}
 	nBytes, copyErr := io.Copy(f, r.Body)
 	closeErr := f.Close()
@@ -274,12 +325,73 @@ func (s *Server) handleNodeResult(w http.ResponseWriter, r *http.Request) {
 	}
 	if copyErr != nil {
 		os.Remove(tmp)
-		s.Log.Error("result upload failed", "job", j.ID, "node", n.Name, "err", copyErr)
+		s.Log.Error(kind+" upload failed", "job", j.ID, "node", nodeFrom(r).Name, "err", copyErr)
 		writeError(w, 400, "upload failed: "+copyErr.Error())
+		return "", false
+	}
+	return tmp, true
+}
+
+func atoi(s string) int { n, _ := strconv.Atoi(s); return n }
+
+// handleNodeArtifact stages an extra output of a network-mode job.
+func (s *Server) handleNodeArtifact(w http.ResponseWriter, r *http.Request) {
+	j := s.leasedJob(w, r)
+	if j == nil {
 		return
 	}
-	if err := s.Sched.Finalize(r.Context(), n.ID, j.ID, tmp, name, q.Get("note"), false); err != nil {
+	q := r.URL.Query()
+	name := filepath.Base(q.Get("name"))
+	if q.Get("name") == "" || name == "." || name == "/" {
+		writeError(w, 400, "artifact needs a file name")
+		return
+	}
+	role := q.Get("role")
+	if role == "" {
+		role = "secondary"
+	}
+	tmp, ok := s.receiveUpload(w, r, j, role)
+	if !ok {
+		return
+	}
+	s.staged.add(j, runner.Artifact{Role: role, Path: tmp, Name: name, Note: q.Get("note"), Codec: q.Get("codec"),
+		Width: atoi(q.Get("width")), Height: atoi(q.Get("height")), Downscaled: q.Get("downscaled") == "true"})
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleNodeResult(w http.ResponseWriter, r *http.Request) {
+	j := s.leasedJob(w, r)
+	if j == nil {
+		return
+	}
+	n := nodeFrom(r)
+	q := r.URL.Query()
+	name := filepath.Base(q.Get("name"))
+	if q.Get("name") == "" {
+		name = ""
+	}
+	if q.Get("skipped") == "true" {
+		s.staged.discard(j.ID)
+		if err := s.Sched.Finalize(r.Context(), n.ID, j.ID, runner.Produced{Note: q.Get("note"), Skipped: true}); err != nil {
+			s.writeStoreError(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"ok": true})
+		return
+	}
+	tmp, ok := s.receiveUpload(w, r, j, "result")
+	if !ok {
+		s.staged.discard(j.ID)
+		return
+	}
+	extra := s.staged.take(j)
+	p := runner.Produced{Note: q.Get("note"), Extra: extra,
+		Primary: runner.Artifact{Role: "primary", Path: tmp, Name: name, Width: atoi(q.Get("width")), Height: atoi(q.Get("height")), Codec: q.Get("codec")}}
+	if err := s.Sched.Finalize(r.Context(), n.ID, j.ID, p); err != nil {
 		os.Remove(tmp)
+		for _, e := range extra {
+			os.Remove(e.Path)
+		}
 		s.writeStoreError(w, err)
 		return
 	}
@@ -294,17 +406,22 @@ func (s *Server) handleNodePlaced(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "invalid job id")
 		return
 	}
-	var body struct {
-		Path    string `json:"path"`
-		Note    string `json:"note"`
-		Skipped bool   `json:"skipped"`
-	}
+	var body runner.PlacedReport
 	if err := readJSON(r, &body); err != nil {
 		writeError(w, 400, err.Error())
 		return
 	}
 	n := nodeFrom(r)
-	if err := s.Sched.FinalizePlaced(r.Context(), n.ID, id, body.Path, body.Note, body.Skipped); err != nil {
+	p := runner.Produced{Note: body.Note, Skipped: body.Skipped,
+		Primary: runner.Artifact{Role: "primary", Path: body.Path, Width: body.Width, Height: body.Height, Codec: body.Codec}}
+	for _, e := range body.Extra {
+		role := e.Role
+		if role == "" {
+			role = "secondary"
+		}
+		p.Extra = append(p.Extra, runner.Artifact{Role: role, Path: e.Path, Note: e.Note, Width: e.Width, Height: e.Height, Codec: e.Codec, Downscaled: e.Downscaled})
+	}
+	if err := s.Sched.FinalizePlaced(r.Context(), n.ID, id, p); err != nil {
 		if errors.Is(err, store.ErrLeaseLost) {
 			writeErrorCode(w, 409, "lease_lost", err.Error())
 			return

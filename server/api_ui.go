@@ -705,6 +705,12 @@ func (s *Server) handlePatchPlugin(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 400, err.Error())
 			return
 		}
+		if v, ok := e.(plugin.ConfigValidator); ok {
+			if err := v.ValidateConfig(plugin.Resolve(e.Manifest(), body.Config)); err != nil {
+				writeError(w, 400, err.Error())
+				return
+			}
+		}
 		st.Config = body.Config
 	}
 	if body.Enabled != nil {

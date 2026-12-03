@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -54,18 +55,33 @@ type Job struct {
 	ProgressStartTS int64   `json:"-"`
 	FinishedTS      int64   `json:"finished_ts"`
 	UpdatedTS       int64   `json:"updated_ts"`
+	// Outputs lists every delivered file (primary first).
+	Outputs []JobOutput `json:"outputs"`
+}
+
+// JobOutput is one delivered file.
+type JobOutput struct {
+	Role       string `json:"role"` // primary | secondary
+	Path       string `json:"path"`
+	Size       int64  `json:"size"`
+	Width      int    `json:"width,omitempty"`
+	Height     int    `json:"height,omitempty"`
+	Codec      string `json:"codec,omitempty"`
+	Downscaled bool   `json:"downscaled"`
+	Note       string `json:"note,omitempty"`
 }
 
 const jobCols = `id, file_id, source_path, rel_path, plugin_id, status, stage, progress, eta_seconds, high_res, width, height, duration, size,
 	node_id, node_name, worker_id, lease_expires_ts, attempts, max_attempts, cancel_requested, error, log_tail, output_path, output_size, note,
-	created_ts, started_ts, progress_start_ts, finished_ts, updated_ts`
+	created_ts, started_ts, progress_start_ts, finished_ts, updated_ts, outputs`
 
 func scanJob(row interface{ Scan(...any) error }) (*Job, error) {
 	var j Job
 	var hr, cr int
+	var outputs string
 	err := row.Scan(&j.ID, &j.FileID, &j.SourcePath, &j.RelPath, &j.PluginID, &j.Status, &j.Stage, &j.Progress, &j.ETASeconds, &hr, &j.Width, &j.Height, &j.Duration, &j.Size,
 		&j.NodeID, &j.NodeName, &j.WorkerID, &j.LeaseExpiresTS, &j.Attempts, &j.MaxAttempts, &cr, &j.Error, &j.LogTail, &j.OutputPath, &j.OutputSize, &j.Note,
-		&j.CreatedTS, &j.StartedTS, &j.ProgressStartTS, &j.FinishedTS, &j.UpdatedTS)
+		&j.CreatedTS, &j.StartedTS, &j.ProgressStartTS, &j.FinishedTS, &j.UpdatedTS, &outputs)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -73,6 +89,8 @@ func scanJob(row interface{ Scan(...any) error }) (*Job, error) {
 		return nil, err
 	}
 	j.HighRes, j.CancelRequested = hr == 1, cr == 1
+	j.Outputs = []JobOutput{}
+	_ = json.Unmarshal([]byte(outputs), &j.Outputs)
 	return &j, nil
 }
 
@@ -180,11 +198,15 @@ func (s *Store) UpdateProgress(ctx context.Context, id int64, nodeID string, u P
 	return j.CancelRequested, err
 }
 
-// CompleteJob marks a job completed.
-func (s *Store) CompleteJob(ctx context.Context, id int64, nodeID, outputPath string, outputSize int64, note string) error {
+// CompleteJob marks a job completed. outputs lists every delivered file.
+func (s *Store) CompleteJob(ctx context.Context, id int64, nodeID, outputPath string, outputSize int64, note string, outputs []JobOutput) error {
 	t := now()
-	res, err := s.db.ExecContext(ctx, `UPDATE jobs SET status = 'completed', stage = 'done', progress = 1, eta_seconds = 0, output_path = ?, output_size = ?, note = ?,
-		error = '', finished_ts = ?, updated_ts = ?, lease_expires_ts = 0 WHERE id = ? AND status = 'running' AND node_id = ?`, outputPath, outputSize, note, t, t, id, nodeID)
+	if outputs == nil {
+		outputs = []JobOutput{}
+	}
+	ob, _ := json.Marshal(outputs)
+	res, err := s.db.ExecContext(ctx, `UPDATE jobs SET status = 'completed', stage = 'done', progress = 1, eta_seconds = 0, output_path = ?, output_size = ?, note = ?, outputs = ?,
+		error = '', finished_ts = ?, updated_ts = ?, lease_expires_ts = 0 WHERE id = ? AND status = 'running' AND node_id = ?`, outputPath, outputSize, note, string(ob), t, t, id, nodeID)
 	if err != nil {
 		return err
 	}
@@ -342,7 +364,7 @@ func (s *Store) RequestCancel(ctx context.Context, id int64) (*Job, error) {
 
 // RetryJob re-queues a finished job with a fresh attempt budget.
 func (s *Store) RetryJob(ctx context.Context, id int64) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE jobs SET status = 'queued', stage = 'queued', progress = 0, eta_seconds = -1, attempts = 0, error = '', log_tail = '',
+	res, err := s.db.ExecContext(ctx, `UPDATE jobs SET status = 'queued', stage = 'queued', progress = 0, eta_seconds = -1, attempts = 0, error = '', log_tail = '', outputs = '[]',
 		node_id = '', node_name = '', worker_id = '', cancel_requested = 0, started_ts = 0, finished_ts = 0, updated_ts = ? WHERE id = ? AND status IN ('failed','cancelled')`, now(), id)
 	if err != nil {
 		return err

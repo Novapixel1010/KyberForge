@@ -455,6 +455,12 @@ func (a *Agent) execute(ctx context.Context, as *Assignment, rep *reporter) (*pl
 		rep.Log("info", "nothing to do: "+res.Note)
 	} else if fi, err := os.Stat(res.OutputPath); err != nil || fi.Size() == 0 {
 		return nil, fmt.Errorf("plugin reported success but output %q is missing or empty", res.OutputPath)
+	} else {
+		for _, e := range res.Extra {
+			if fi, err := os.Stat(e.Path); err != nil || fi.Size() == 0 {
+				return nil, fmt.Errorf("plugin reported success but its %s output %q is missing or empty", e.Role, e.Path)
+			}
+		}
 	}
 	// Push pending logs before the hand-off; the job may be completed by it.
 	if p, ok := rep.snapshot(false); ok {
@@ -504,7 +510,7 @@ func (l *LocalCoordinator) FetchSource(ctx context.Context, a *Assignment, dir s
 // Deliver implements Coordinator.
 func (l *LocalCoordinator) Deliver(ctx context.Context, a *Assignment, res *plugin.Result, r plugin.Reporter) error {
 	r.Stage("moving")
-	return l.Sched.Finalize(ctx, l.NodeID, a.JobID, res.OutputPath, res.OutputName, res.Note, res.Skipped)
+	return l.Sched.Finalize(ctx, l.NodeID, a.JobID, ProducedFromResult(res))
 }
 
 // Fail implements Coordinator.

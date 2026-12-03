@@ -40,6 +40,7 @@ type Server struct {
 	Plugins  *plugins.Manager
 	Builder  *BuildRunner
 	DashPush *dashpush.Pusher
+	staged   staged // extra outputs uploaded by network-mode nodes, awaiting their result call
 	Log      *slog.Logger
 	Hub      *Hub
 	WebFS    fs.FS // may be nil when the frontend wasn't built
