@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/novapixel1010/kyberforge/internal/tlsca"
 	"io"
 	"log/slog"
 	"net/http"
@@ -259,7 +260,7 @@ func (m *Manager) download(ctx context.Context, url, wantSHA string) (string, st
 	client.Timeout = 10 * time.Minute
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", "", fmt.Errorf("download %s: %w", url, err)
+		return "", "", fmt.Errorf("download %s: %s", url, tlsca.Explain(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

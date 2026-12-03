@@ -56,7 +56,7 @@ ARG DEBIAN_FRONTEND=noninteractive
 RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
-        ca-certificates curl tini gosu tzdata lz4 procps \
+        ca-certificates openssl curl tini gosu tzdata lz4 procps \
         libva2 libva-drm2 vainfo mesa-va-drivers; \
     if [ "${TARGETARCH:-amd64}" = "amd64" ]; then \
         sed -i 's/^Components: main restricted$/Components: main restricted universe multiverse/' /etc/apt/sources.list.d/ubuntu.sources || true; \
@@ -90,6 +90,10 @@ COPY --from=build /out/kyberforge /usr/local/bin/kyberforge
 # kfbuild builder pattern don't embed it and fall back to KF_WEB_DIR.
 COPY --from=web /src/web/dist /usr/share/kyberforge/web
 COPY docker/entrypoint.sh /entrypoint.sh
+# Custom root CAs: mount *.crt/*.pem into /usr/local/share/ca-certificates/ or
+# set CUSTOM_CA_CERT (file, directory, list or inline PEM). The entrypoint adds
+# them to the system store (update-ca-certificates) before dropping root, so
+# internal HTTPS and public endpoints both verify.
 RUN chmod 0755 /entrypoint.sh /usr/local/bin/kyberforge
 
 ENV PUID=1000 \

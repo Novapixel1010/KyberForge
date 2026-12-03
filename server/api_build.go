@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/novapixel1010/kyberforge/internal/tlsca"
 	"net/http"
 	"net/url"
 	"sort"
@@ -342,7 +343,7 @@ func verifyModule(ctx context.Context, path string) (module, latest string, err 
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 		resp, err := client.Do(req)
 		if err != nil {
-			return "", "", fmt.Errorf("could not reach %s: %w", proxy, err)
+			return "", "", fmt.Errorf("could not reach %s: %s", proxy, tlsca.Explain(err))
 		}
 		var info struct{ Version string }
 		_ = json.NewDecoder(resp.Body).Decode(&info)

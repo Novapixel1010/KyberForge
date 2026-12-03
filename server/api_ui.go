@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/novapixel1010/kyberforge/internal/tlsca"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -151,6 +152,15 @@ func (s *Server) warnings(ctx context.Context, snap *Snapshot) []string {
 	for _, n := range snap.Nodes {
 		if n.Online && !n.IsLocal && n.TransferMode == store.TransferShared && n.Hardware.Mounts != nil && !n.Hardware.Mounts.OK() {
 			out = append(out, fmt.Sprintf("Node %s uses shared directories but its mount check failed, so it won't claim jobs: %s (Settings → Nodes)", n.Name, n.Hardware.Mounts.Error))
+		}
+	}
+	ca := tlsca.Current()
+	for _, e := range ca.Errors {
+		out = append(out, "Custom CA certificate problem: "+e+" (Settings → About)")
+	}
+	for _, c := range ca.Certs {
+		if c.Problem != "" {
+			out = append(out, fmt.Sprintf("Custom CA %q: %s (Settings → About)", c.Subject, c.Problem))
 		}
 	}
 	if s.DashPush != nil {
@@ -721,5 +731,6 @@ func (s *Server) handleAbout(w http.ResponseWriter, r *http.Request) {
 		"data_dir":  s.Cfg.DataDir,
 		"cache_dir": s.Cfg.CacheDir,
 		"files":     files,
+		"tls":       tlsca.Current(),
 	})
 }
