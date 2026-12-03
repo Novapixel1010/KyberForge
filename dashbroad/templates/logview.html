@@ -1,0 +1,101 @@
+{{define "content"}}
+<style>
+  .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; margin-bottom: 12px; }
+  .bar h1 { font-family: var(--mono); font-size: 16px; margin: 0; flex: 1 1 auto; word-break: break-all; }
+  .bar label, .bar select { font-size: 14px; color: var(--muted); }
+  select { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; }
+  #log { background: #020617; border-radius: 10px; padding: 14px 16px; margin: 0; overflow: auto;
+         max-height: calc(100vh - 210px); min-height: 300px; font-family: var(--mono); font-size: 13px; line-height: 1.5; }
+  #log span { display: block; white-space: pre-wrap; word-break: break-word; }
+  #log .bad { color: var(--bad); } #log .warn { color: var(--warn); } #log .good { color: var(--good); }
+  #state { font-size: 13px; }
+</style>
+
+<div class="bar">
+  <h1>{{.Name}}</h1>
+  <form method="get" action="/logs/view" id="opts">
+    <input type="hidden" name="name" value="{{.Name}}">
+    <label>Show
+      <select name="lines">
+        {{$cur := .Lines}}{{range .Choices}}<option value="{{.}}" {{if eq . $cur}}selected{{end}}>{{if eq . "all"}}everything{{else}}last {{.}} lines{{end}}</option>{{end}}
+      </select>
+    </label>
+  </form>
+  <label><input type="checkbox" id="follow"> Follow live</label>
+  <a href="/logs/raw?name={{.Name | urlquery}}&download=1">Download</a>
+</div>
+
+<div class="muted small" style="margin-bottom:8px">
+  <span id="size">{{size .Size}}</span> · last written <span id="mod">{{ago .ModTime}}</span>
+  <span id="cut">{{if .Cut}} · showing the end of the file{{end}}</span>
+  <span id="state"></span>
+</div>
+
+<pre id="log">{{range lines .Text}}<span class="{{lineClass .}}">{{.}}</span>{{end}}</pre>
+
+<script>
+(function () {
+  const box = document.getElementById('log');
+  const follow = document.getElementById('follow');
+  const state = document.getElementById('state');
+  const params = new URLSearchParams(location.search);
+  const url = '/logs/raw?name=' + encodeURIComponent({{.Name}}) + '&lines=' + encodeURIComponent({{.Lines}});
+  let lastText = null, timer = null;
+
+  function cls(l) {
+    const u = l.toUpperCase();
+    if (u.includes('WARN')) return 'warn';
+    if (u.includes('FAILED') || u.includes('ERROR')) return 'bad';
+    if (u.includes('DONE:') || u.includes('FINISHED')) return 'good';
+    return '';
+  }
+  function fmt(b) {
+    const u = ['B','KB','MB','GB']; let i = 0;
+    while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
+    return (i ? b.toFixed(1) : b) + ' ' + u[i];
+  }
+  function show(text) {
+    const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+    const frag = document.createDocumentFragment();
+    for (const l of text.split('\n')) {
+      const s = document.createElement('span');
+      s.textContent = l; const c = cls(l); if (c) s.className = c;
+      frag.appendChild(s);
+    }
+    box.replaceChildren(frag);
+    if (atBottom) box.scrollTop = box.scrollHeight;
+  }
+  async function poll() {
+    try {
+      const r = await fetch(url, { cache: 'no-store' });
+      if (!r.ok) throw new Error(r.status);
+      const text = await r.text();
+      const size = r.headers.get('X-Log-Size');
+      if (size) document.getElementById('size').textContent = fmt(+size);
+      if (text !== lastText) { lastText = text; show(text); document.getElementById('mod').textContent = 'just now'; }
+      state.textContent = ' · live';
+    } catch (e) {
+      state.textContent = ' · could not refresh';
+    }
+  }
+  function setFollow(on) {
+    clearInterval(timer); timer = null;
+    if (on) { poll(); timer = setInterval(poll, 3000); } else { state.textContent = ''; }
+    const p = new URLSearchParams(location.search);
+    on ? p.set('follow', '1') : p.delete('follow');
+    history.replaceState(null, '', '?' + p.toString());
+  }
+  follow.addEventListener('change', () => setFollow(follow.checked));
+  box.scrollTop = box.scrollHeight;
+  if (params.get('follow') === '1') { follow.checked = true; setFollow(true); }
+  // changing the line count reloads the page and keeps "follow"
+  document.querySelector('#opts select').addEventListener('change', function () {
+    if (follow.checked) {
+      const i = document.createElement('input'); i.type = 'hidden'; i.name = 'follow'; i.value = '1';
+      this.form.appendChild(i);
+    }
+    this.form.submit();
+  });
+})();
+</script>
+{{end}}

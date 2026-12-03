@@ -1,0 +1,21 @@
+{{define "content"}}
+<h2>Rip and encode logs in <code>{{.Dir}}</code></h2>
+{{if .Err}}<div class="notice">Could not read the log folder: {{.Err}}</div>{{end}}
+<div class="panel wrap-x">
+{{if .Logs}}
+  <table>
+    <thead><tr><th>Log</th><th>Size</th><th>Last written</th><th></th></tr></thead>
+    <tbody>
+    {{range .Logs}}
+      <tr>
+        <td><a class="mono" href="/logs/view?name={{.Name | urlquery}}">{{.Name}}</a></td>
+        <td class="muted small">{{size .Size}}</td>
+        <td class="small" title="{{iso .ModTime}}">{{when .ModTime}} <span class="muted">· {{ago .ModTime}}</span></td>
+        <td class="small"><a href="/logs/raw?name={{.Name | urlquery}}&download=1">download</a></td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+{{else if not .Err}}<div class="empty">No logs yet.</div>{{end}}
+</div>
+{{end}}

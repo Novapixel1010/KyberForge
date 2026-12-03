@@ -1,0 +1,174 @@
+{{define "content"}}
+{{if .Warning}}<div class="notice">{{.Warning}}</div>{{end}}
+{{if .ShowAll}}<div class="notice">Showing everything, including cleared jobs. <a href="/">Back to normal view</a></div>{{end}}
+
+<h2>Drives</h2>
+{{if .Drives}}
+<div class="cards">
+  {{range .Drives}}
+  <div class="card {{if .Busy}}busy{{else if .Failed}}bad{{else if .Last}}good{{end}}">
+    <div class="head">
+      <span class="name">{{.Name}}</span>
+      {{if .Busy}}<span class="badge b-busy pulse">Ripping</span>
+      {{else if not .Last}}<span class="badge b-idle">Idle</span>
+      {{else if .Failed}}<span class="badge b-bad">Last rip failed</span>
+      {{else}}<span class="badge b-idle">Idle</span>{{end}}
+    </div>
+    {{with .Last}}
+      <div class="title">{{if or .Title .Name}}{{template "title" named .Key .Title .Name $.CanClear true}}{{else}}<span class="muted">Unknown disc</span>{{end}}</div>
+      <div class="muted small">
+        {{if eq .Status "started"}}started {{ago .Time}}{{else if eq .Status "done"}}ripped {{ago .Time}}{{else}}failed {{ago .Time}}{{if .Message}} · {{.Message}}{{end}}{{end}}
+        {{if logOK .Log}} · <a href="/logs/view?name={{.Log | urlquery}}{{if eq .Status "started"}}&follow=1{{end}}">log</a>{{end}}
+      </div>
+    {{else}}
+      <div class="muted small">No rips yet</div>
+    {{end}}
+    {{if $.CanEject}}
+      {{with .Eject}}<div class="small action {{if eq .Status "failed"}}bad-text{{else}}muted{{end}}" title="{{iso .Time}}">{{.Message}} · {{ago .Time}}</div>{{end}}
+      <div class="actions">
+        <form method="post" action="/api/eject"{{if .Busy}} onsubmit="return confirm('{{.Name}} is ripping. Eject anyway? The rip will fail.')"{{end}}>
+          <input type="hidden" name="drive" value="{{.Name}}">
+          <button type="submit">⏏ Eject</button>
+        </form>
+      </div>
+    {{end}}
+  </div>
+  {{end}}
+</div>
+{{else}}<div class="panel empty">No drives found and nothing ripped yet.</div>{{end}}
+
+<h2>Encoding</h2>
+<div class="panel">
+{{with .Encoding}}
+  {{$p := $.Progress}}
+  <table><tbody><tr>
+    <td style="width:110px">
+      {{if and $p $p.Stalled}}<span class="badge b-bad">Stalled</span>
+      {{else if and $p $p.Ending}}<span class="badge b-busy pulse">Finishing</span>
+      {{else}}<span class="badge b-busy pulse">Encoding</span>{{end}}
+    </td>
+    <td>{{template "title" named .Key .Title .Name $.CanClear false}}<div class="muted small mono">{{.File}}</div></td>
+    <td class="muted small">{{.Message}}<br>started {{ago .Time}}</td>
+    <td class="small">{{if logOK .Log}}<a href="/logs/view?name={{.Log | urlquery}}&follow=1">log</a>{{end}}</td>
+  </tr>
+  {{with $p}}
+  <tr><td colspan="4" class="progress-row">
+    {{if ge .Percent 0.0}}
+      <div class="bar{{if .Stalled}} stalled{{end}}"><div style="width:{{pct .Percent}}%"></div></div>
+      <div class="progress-info">
+        <strong>{{pct .Percent}}%</strong>
+        {{if ge .ETA 0.0}}<span>· about <strong>{{hm .ETA}}</strong> left (done ~{{finishAt .ETA}})</span>{{end}}
+    {{else}}
+      <div class="progress-info"><span class="muted">{{hm .OutTime}} of the movie done (length unknown)</span>
+    {{end}}
+        {{if .Speed}}<span class="muted">· {{.Speed}}x speed</span>{{end}}
+        {{if .FPS}}<span class="muted hide-sm">· {{.FPS}} fps</span>{{end}}
+        {{if .OutSize}}<span class="muted hide-sm">· {{size .OutSize}} written{{if .EstSize}}, ~{{size .EstSize}} at the end{{end}}</span>{{end}}
+      </div>
+    <div class="small {{if .Stalled}}bad-text{{else}}muted{{end}}">
+      {{if .Stalled}}ffmpeg last reported {{ago .Updated}}. It may have hung or been killed. Check the log.
+      {{else}}ffmpeg last reported {{ago .Updated}}{{end}}
+    </div>
+  </td></tr>
+  {{end}}
+  </tbody></table>
+{{else}}
+  <div class="empty">Nothing encoding right now.</div>
+{{end}}
+</div>
+
+<h2>Waiting to encode ({{len .Queue}})</h2>
+<div class="panel">
+{{if .Queue}}
+  <table>
+    <thead><tr><th>#</th><th>Title</th><th class="hide-sm">Size</th><th>Ripped</th></tr></thead>
+    <tbody>
+    {{range $i, $q := .Queue}}
+      <tr><td class="muted">{{inc $i}}</td><td>{{template "title" named .Key .Title .Name $.CanClear true}}</td>
+          <td class="hide-sm muted small">{{size .Size}}</td><td class="muted small">{{ago .Added}}</td></tr>
+    {{end}}
+    </tbody>
+  </table>
+{{else}}<div class="empty">Queue is empty.</div>{{end}}
+</div>
+
+<div class="sec">
+  <h2>Finished</h2>
+  {{if and .CanClear .Completed (not .ShowAll)}}
+  <form method="post" action="/api/clear" onsubmit="return confirm('Hide all finished movies listed now? Nothing is deleted.')">
+    <input type="hidden" name="section" value="finished"><button type="submit" class="secondary">Clear</button>
+  </form>{{end}}
+</div>
+<div class="panel wrap-x">
+{{if .Completed}}
+  <table>
+    <thead><tr><th>Movie</th><th class="hide-sm">File</th><th>Info</th><th>Finished</th></tr></thead>
+    <tbody>
+    {{range .Completed}}
+      <tr>
+        <td>{{template "title" named .Key .Title .Name $.CanClear false}}</td>
+        <td class="hide-sm"><code>{{.File}}</code></td>
+        <td class="muted small">{{.Message}}</td>
+        <td class="small" title="{{iso .Time}}">{{when .Time}}<div class="muted">{{ago .Time}}</div></td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+{{else}}<div class="empty">No movies finished{{if .Hidden}} since the last clear{{else}} yet{{end}}.</div>{{end}}
+</div>
+
+{{if or .Failures .FailedFiles}}
+<div class="sec">
+  <h2>Problems</h2>
+  {{if and .CanClear .Failures (not .ShowAll)}}
+  <form method="post" action="/api/clear" onsubmit="return confirm('Hide all failures listed now? Logs and files are not touched.')">
+    <input type="hidden" name="section" value="problems"><button type="submit" class="secondary">Clear</button>
+  </form>{{end}}
+</div>
+<div class="panel wrap-x">
+  <table>
+    <thead><tr><th>Stage</th><th>Title</th><th>Reason</th><th>When</th><th></th></tr></thead>
+    <tbody>
+    {{range .Failures}}
+      <tr>
+        <td><span class="badge b-bad">{{.Stage}}{{if .Drive}} · {{.Drive}}{{end}}</span></td>
+        <td>{{if or .Title .Name}}{{template "title" named .Key .Title .Name $.CanClear (eq .Stage "encode")}}{{else}}<span class="muted">Unknown disc</span>{{end}}</td>
+        <td class="muted small">{{.Message}}</td>
+        <td class="small" title="{{iso .Time}}">{{when .Time}}</td>
+        <td class="small">{{if logOK .Log}}<a href="/logs/view?name={{.Log | urlquery}}">log</a>{{end}}</td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+  {{if .FailedFiles}}
+  <div class="empty small">{{len .FailedFiles}} rip(s) in <code>watch/failed/</code>:
+    {{range $i, $f := .FailedFiles}}{{if $i}}, {{end}}{{if .Name}}{{.Name}}{{else}}{{.Title}}{{end}}{{end}}.
+    Move a file back into <code>watch/</code> to retry it.</div>
+  {{end}}
+</div>
+{{end}}
+
+{{if and .Hidden (not .ShowAll)}}
+<p class="muted small" style="margin-top:24px">{{.Hidden}} older job(s) hidden. <a href="/?all=1">Show them</a>{{if .CanClear}} ·
+  <form method="post" action="/api/clear" class="inline"><input type="hidden" name="section" value="finished"><input type="hidden" name="undo" value="1"><button type="submit" class="link">restore Finished</button></form> ·
+  <form method="post" action="/api/clear" class="inline"><input type="hidden" name="section" value="problems"><input type="hidden" name="undo" value="1"><button type="submit" class="link">restore Problems</button></form>{{end}}</p>
+{{end}}
+{{end}}
+
+{{/* Title with an optional real name and a rename box.
+     Input comes from the "named" helper in main.go. */}}
+{{define "title"}}
+  {{- if .Name}}<strong>{{.Name}}</strong>{{if ne .Name .Title}}<div class="muted small">disc: {{.Title}}</div>{{end}}
+  {{- else}}<strong>{{.Title}}</strong>{{end}}
+  {{- if .Edit}}
+  <details class="rename">
+    <summary title="Set the real name">✎ {{if .Name}}change name{{else}}real name{{end}}</summary>
+    <form method="post" action="/api/name">
+      <input type="hidden" name="key" value="{{.Key}}">
+      <input type="text" name="name" value="{{.Name}}" maxlength="200" placeholder="e.g. X-Men (2000)" aria-label="Real name">
+      <button type="submit">Save</button>
+    </form>
+    <div class="muted small">{{if .Before}}Also used for the file name, as long as the encode hasn't started yet.{{else}}Encode already started: this only changes the name shown here, not the file.{{end}} Save it empty to remove the name.</div>
+  </details>
+  {{- end}}
+{{end}}

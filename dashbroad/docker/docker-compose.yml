@@ -1,0 +1,37 @@
+services:
+  rip-dashboard:
+    image: rip-dashboard:latest
+    container_name: rip
+    restart: unless-stopped
+    # Run as the user that owns the rip and log folders (check with: id mike)
+    user: "1001:1001"
+    # cdrom group so the container can open /dev/srN for Eject
+    # (check the number with: getent group cdrom)
+    group_add:
+      - "24"
+    ports:
+      - "8085:8085"
+    environment:
+      - TZ=America/Denver
+      - DRIVES=sr1,sr2        # drives to always show; there is no /dev/sr* inside the container
+      - REFRESH=15
+      - EJECT=1               # show the Eject button on each drive card
+      - STATE_DIR=/data/state # where the Clear buttons remember what was cleared
+      - KEEP_DAYS=5           # e.g. 14 = auto-hide finished/failed jobs older than 2 weeks
+    volumes:
+      # host folder : container folder : read-only
+      - /home/mike/rip:/data/rip:ro
+      - /var/log/encode-rip-logs:/data/logs:ro
+      # the only writable mount: holds state.json (create it first: mkdir ~/rip-dashboard-state)
+      - /home/mike/rip-dashboard-state:/data/state
+      # Host /dev, read-only, so a replugged drive shows up without a restart.
+      # The cgroup rule below means only optical drives (block major 11) can
+      # actually be opened; every other device node stays off limits.
+      - /dev:/dev:ro
+    device_cgroup_rules:
+      - "b 11:* rmw"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
