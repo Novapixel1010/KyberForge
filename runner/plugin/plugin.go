@@ -117,6 +117,32 @@ type Result struct {
 	Skipped bool
 	// Note is a short human-readable summary shown in the UI.
 	Note string
+	// Width/Height of the primary output's video, when known.
+	Width, Height int
+	// Codec of the primary output's video, when known.
+	Codec string
+	// Extra are additional files produced next to the primary output (e.g.
+	// the FFmpeg plugin's secondary, more compatible copy). They are delivered
+	// all-or-nothing together with the primary output.
+	Extra []Output
+}
+
+// Output describes an additional produced file.
+type Output struct {
+	Role       string // e.g. "secondary"
+	Path       string // produced file inside WorkDir
+	Name       string // destination file name (no directory); must differ from the primary's
+	Note       string
+	Width      int
+	Height     int
+	Codec      string
+	Downscaled bool
+}
+
+// ConfigValidator is implemented by plugins that need checks beyond the
+// field schema (e.g. cross-field rules). It receives the resolved config.
+type ConfigValidator interface {
+	ValidateConfig(cfg Config) error
 }
 
 // Error carries a user-facing failure reason plus captured process output.

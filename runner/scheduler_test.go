@@ -44,18 +44,18 @@ func TestFinalizePlacedSharedMode(t *testing.T) {
 
 	// 1. The node reports a file the coordinator cannot see (mount mismatch).
 	j := claim()
-	err = sched.FinalizePlaced(ctx, "n1", j.ID, want, "ok", false)
+	err = sched.FinalizePlaced(ctx, "n1", j.ID, Produced{Primary: Artifact{Path: want}, Note: "ok"})
 	if err == nil || !strings.Contains(err.Error(), "container paths") {
 		t.Fatalf("expected explicit mount-mismatch error, got %v", err)
 	}
 	// 2. A path outside this job's destination is refused.
-	if err := sched.FinalizePlaced(ctx, "n1", j.ID, "/etc/passwd", "ok", false); err == nil || !strings.Contains(err.Error(), "belongs at") {
+	if err := sched.FinalizePlaced(ctx, "n1", j.ID, Produced{Primary: Artifact{Path: "/etc/passwd"}, Note: "ok"}); err == nil || !strings.Contains(err.Error(), "belongs at") {
 		t.Fatalf("expected wrong-path error, got %v", err)
 	}
 	// 3. The file is visible: the job completes with the placed path.
 	os.MkdirAll(filepath.Dir(want), 0o755)
 	os.WriteFile(want, []byte("output!"), 0o644)
-	if err := sched.FinalizePlaced(ctx, "n1", j.ID, want, "remuxed", false); err != nil {
+	if err := sched.FinalizePlaced(ctx, "n1", j.ID, Produced{Primary: Artifact{Path: want}, Note: "remuxed"}); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := st.GetJob(ctx, j.ID)
@@ -63,7 +63,7 @@ func TestFinalizePlacedSharedMode(t *testing.T) {
 		t.Fatalf("job not completed correctly: %+v", got)
 	}
 	// 4. A late report after completion is a lost lease, not a second completion.
-	if err := sched.FinalizePlaced(ctx, "n1", j.ID, want, "again", false); err != store.ErrLeaseLost {
+	if err := sched.FinalizePlaced(ctx, "n1", j.ID, Produced{Primary: Artifact{Path: want}, Note: "again"}); err != store.ErrLeaseLost {
 		t.Fatalf("expected ErrLeaseLost, got %v", err)
 	}
 }

@@ -255,20 +255,50 @@ func (r *RemoteCoordinator) FetchSource(ctx context.Context, a *Assignment, dir 
 }
 
 // Deliver returns the result: uploaded to the coordinator in network mode, or
-// written straight into the destination directory in shared mode.
+// written straight into the destination directory in shared mode. Extra
+// outputs (e.g. a secondary copy) are uploaded first and only committed by
+// the final result call, so delivery stays all-or-nothing.
 func (r *RemoteCoordinator) Deliver(ctx context.Context, a *Assignment, res *plugin.Result, rep plugin.Reporter) error {
 	if a.TransferMode == store.TransferShared {
 		return r.deliverShared(ctx, a, res, rep)
+	}
+	if !res.Skipped {
+		for _, e := range res.Extra {
+			q := url.Values{}
+			q.Set("role", e.Role)
+			q.Set("name", e.Name)
+			q.Set("note", e.Note)
+			q.Set("codec", e.Codec)
+			q.Set("width", strconv.Itoa(e.Width))
+			q.Set("height", strconv.Itoa(e.Height))
+			q.Set("downscaled", strconv.FormatBool(e.Downscaled))
+			rep.Stage("uploading")
+			if err := r.upload(ctx, fmt.Sprintf("/api/v1/node/jobs/%d/artifact?%s", a.JobID, q.Encode()), e.Path, rep); err != nil {
+				return fmt.Errorf("upload %s output: %w", e.Role, err)
+			}
+		}
 	}
 	q := url.Values{}
 	q.Set("name", res.OutputName)
 	q.Set("note", res.Note)
 	q.Set("skipped", strconv.FormatBool(res.Skipped))
+	q.Set("width", strconv.Itoa(res.Width))
+	q.Set("codec", res.Codec)
+	q.Set("height", strconv.Itoa(res.Height))
 	path := fmt.Sprintf("/api/v1/node/jobs/%d/result?%s", a.JobID, q.Encode())
+	if res.Skipped {
+		return r.upload(ctx, path, "", rep)
+	}
+	rep.Stage("uploading")
+	return r.upload(ctx, path, res.OutputPath, rep)
+}
+
+// upload PUTs a file (or an empty body when file is "") with progress.
+func (r *RemoteCoordinator) upload(ctx context.Context, path, file string, rep plugin.Reporter) error {
 	var body io.Reader = http.NoBody
 	var size int64
-	if !res.Skipped {
-		f, err := os.Open(res.OutputPath)
+	if file != "" {
+		f, err := os.Open(file)
 		if err != nil {
 			return err
 		}
@@ -278,7 +308,6 @@ func (r *RemoteCoordinator) Deliver(ctx context.Context, a *Assignment, res *plu
 			return err
 		}
 		size = st.Size()
-		rep.Stage("uploading")
 		body = &progressReader{r: f, total: size, rep: rep}
 	}
 	req, err := r.newReq(ctx, http.MethodPut, path, body)
@@ -295,16 +324,32 @@ func (r *RemoteCoordinator) Deliver(ctx context.Context, a *Assignment, res *plu
 	return checkResp(resp)
 }
 
-type placedReport struct {
-	Path    string `json:"path"`
-	Note    string `json:"note"`
-	Skipped bool   `json:"skipped"`
+// PlacedArtifact is an output a shared-mode node wrote into the library.
+type PlacedArtifact struct {
+	Role       string `json:"role"`
+	Path       string `json:"path"`
+	Note       string `json:"note,omitempty"`
+	Width      int    `json:"width,omitempty"`
+	Height     int    `json:"height,omitempty"`
+	Codec      string `json:"codec,omitempty"`
+	Downscaled bool   `json:"downscaled"`
+}
+
+// PlacedReport is sent by a shared-mode node after writing its outputs.
+type PlacedReport struct {
+	Path    string           `json:"path"`
+	Note    string           `json:"note"`
+	Skipped bool             `json:"skipped"`
+	Width   int              `json:"width,omitempty"`
+	Height  int              `json:"height,omitempty"`
+	Codec   string           `json:"codec,omitempty"`
+	Extra   []PlacedArtifact `json:"extra,omitempty"`
 }
 
 func (r *RemoteCoordinator) deliverShared(ctx context.Context, a *Assignment, res *plugin.Result, rep plugin.Reporter) error {
 	path := fmt.Sprintf("/api/v1/node/jobs/%d/placed", a.JobID)
 	if res.Skipped {
-		return r.doJSON(ctx, http.MethodPost, path, placedReport{Note: res.Note, Skipped: true}, nil)
+		return r.doJSON(ctx, http.MethodPost, path, PlacedReport{Note: res.Note, Skipped: true}, nil)
 	}
 	name := res.OutputName
 	if name == "" {
@@ -318,17 +363,43 @@ func (r *RemoteCoordinator) deliverShared(ctx context.Context, a *Assignment, re
 	if err := os.MkdirAll(a.DestDir, 0o755); err != nil {
 		return fmt.Errorf("create destination %s: %v; %s", a.DestDir, err, mappingHint(a.DestDir))
 	}
+	// Extras first, primary last (it may replace the source in place); on any
+	// failure remove what this node wrote so nothing half-delivered remains.
+	var written []string
+	cleanup := func() {
+		for _, w := range written {
+			if filepath.Clean(w) != filepath.Clean(a.SourcePath) {
+				_ = os.Remove(w)
+			}
+		}
+	}
+	report := PlacedReport{Note: res.Note, Width: res.Width, Height: res.Height, Codec: res.Codec}
+	for _, e := range res.Extra {
+		dest := filepath.Join(a.DestDir, filepath.Base(e.Name))
+		if strings.EqualFold(dest, filepath.Join(a.DestDir, name)) || filepath.Clean(dest) == filepath.Clean(a.SourcePath) {
+			cleanup()
+			return fmt.Errorf("%s output name %q collides with the primary output or the source; change its file-name suffix", e.Role, e.Name)
+		}
+		if err := moveFile(e.Path, dest); err != nil {
+			cleanup()
+			return fmt.Errorf("write %s output to %s: %v; %s", e.Role, dest, err, mappingHint(a.DestDir))
+		}
+		written = append(written, dest)
+		report.Extra = append(report.Extra, PlacedArtifact{Role: e.Role, Path: dest, Note: e.Note, Width: e.Width, Height: e.Height, Codec: e.Codec, Downscaled: e.Downscaled})
+		rep.Log("info", fmt.Sprintf("shared mode: wrote %s output directly to %s (no upload)", e.Role, dest))
+	}
 	dest := filepath.Join(a.DestDir, name)
 	if err := moveFile(res.OutputPath, dest); err != nil {
+		cleanup()
 		return fmt.Errorf("write output to %s: %v; %s", dest, err, mappingHint(a.DestDir))
 	}
+	written = append(written, dest)
+	report.Path = dest
 	rep.Log("info", "shared mode: wrote output directly to "+dest+" (no upload)")
-	if err := r.doJSON(ctx, http.MethodPost, path, placedReport{Path: dest, Note: res.Note}, nil); err != nil {
-		// The coordinator could not confirm the file; don't leave an orphan
-		// it doesn't know about (unless it replaced the source in place).
-		if filepath.Clean(dest) != filepath.Clean(a.SourcePath) {
-			_ = os.Remove(dest)
-		}
+	if err := r.doJSON(ctx, http.MethodPost, path, report, nil); err != nil {
+		// The coordinator could not confirm the files; don't leave orphans it
+		// doesn't know about (unless one replaced the source in place).
+		cleanup()
 		return err
 	}
 	return nil

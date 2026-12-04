@@ -215,6 +215,9 @@ h1, h2, h3, h4 { margin: 0; font-weight: 650; letter-spacing: -0.01em; }
 .kv { display: grid; grid-template-columns: 120px 1fr; gap: 6px 14px; margin: 0; font-size: 13.5px; }
 .kv dt { color: var(--muted); }
 .kv dd { margin: 0; word-break: break-all; }
+.outputs { display: grid; gap: 8px; margin-bottom: 12px; }
+.output-row { border: 1px solid var(--line, rgba(127,127,127,.25)); border-radius: 8px; padding: 8px 10px; display: grid; gap: 6px; }
+.output-row .mono { word-break: break-all; }
 .kv.wide { grid-template-columns: 170px 1fr; gap: 10px 18px; }
 pre.stderr, pre.code { margin: 0; padding: 12px 14px; background: #05080d; border: 1px solid var(--line); border-radius: 10px; font: 12px/1.55 var(--mono); color: #cbd5e1; overflow: auto; max-height: 320px; white-space: pre-wrap; word-break: break-all; }
 pre.stderr { color: #fca5a5; }

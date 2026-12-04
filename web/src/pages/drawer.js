@@ -88,8 +88,17 @@ function render({ job: j, events }) {
       <dt>Started</dt><dd>${fmtTime(j.started_ts)}</dd>
       <dt>Duration</dt><dd>${dur}</dd>
       <dt>Size</dt><dd>${fmtBytes(j.size)}${j.output_size ? ` → ${fmtBytes(j.output_size)}` : ""}</dd>
-      ${j.output_path ? `<dt>Output</dt><dd class="mono small">${esc(j.output_path)}</dd>` : ""}
+      ${j.output_path && !(j.outputs || []).length ? `<dt>Output</dt><dd class="mono small">${esc(j.output_path)}</dd>` : ""}
     </dl>
+    ${(j.outputs || []).length ? `<h3>Outputs</h3><div class="outputs">${j.outputs.map((o) => `
+      <div class="output-row">
+        <div class="row gap wrap"><span class="chip ${o.role === "primary" ? "green" : ""}">${o.role === "primary" ? "Main" : esc(o.role[0].toUpperCase() + o.role.slice(1))}</span>
+          ${o.width ? `<span class="chip">${o.width}×${o.height}</span>` : ""}
+          ${o.codec ? `<span class="chip">${esc(o.codec)}</span>` : ""}
+          ${o.downscaled ? `<span class="chip amber" title="Scaled down to fit the target size; aspect ratio kept">Downscaled</span>` : ""}
+          ${o.size ? `<span class="muted small">${fmtBytes(o.size)}</span>` : ""}</div>
+        <div class="mono small">${esc(o.path)}</div>
+      </div>`).join("")}</div>` : ""}
     ${j.error ? `<div class="alert ${["queued", "running"].includes(j.status) ? "warn" : "err"}">${icon("alert")}<div><b>${["queued", "running"].includes(j.status) ? "Previous attempt" : "Failure reason"}</b><div class="mono small">${esc(j.error)}</div></div></div>` : ""}
     ${j.note ? `<div class="alert ok">${icon("check")}<div>${esc(j.note)}</div></div>` : ""}
     <div class="drawer-actions">${actions.join("")}</div>
