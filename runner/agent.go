@@ -182,13 +182,16 @@ func (a *Agent) checkMounts(cfg NodeConfig) bool {
 		problems = append(problems, "destination "+msg)
 	} else {
 		m.DestOK = true
-		probe := filepath.Join(dest, ".kyberforge-node-write-test")
-		if f, err := os.Create(probe); err != nil {
+		// The write test touches the share, so it runs on the first check,
+		// after a path change or failure, and then every 10 minutes; the
+		// read-only checks above still run every minute.
+		if prev != nil && prev.OK() && prev.DestDir == cfg.DestDir && prev.SourceDir == cfg.SourceDir &&
+			time.Since(time.Unix(prev.WriteCheckedTS, 0)) < 10*time.Minute {
+			m.DestWritable, m.WriteCheckedTS = true, prev.WriteCheckedTS
+		} else if err := ProbeWritable(dest, NodeWriteProbe); err != nil {
 			problems = append(problems, fmt.Sprintf("destination %s is not writable: %v", dest, err))
 		} else {
-			f.Close()
-			os.Remove(probe)
-			m.DestWritable = true
+			m.DestWritable, m.WriteCheckedTS = true, time.Now().Unix()
 		}
 	}
 	if len(problems) > 0 {

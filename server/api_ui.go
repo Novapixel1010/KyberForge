@@ -328,14 +328,8 @@ func libraryWarnings(lib store.LibrarySettings) []string {
 	check("Source directory", lib.SourceDir)
 	check("Destination directory", lib.DestDir)
 	if lib.DestDir != "" {
-		probe := filepath.Join(lib.DestDir, ".kyberforge-write-test")
-		if f, err := os.Create(probe); err != nil {
-			if !os.IsNotExist(err) {
-				out = append(out, fmt.Sprintf("Destination directory is not writable: %v", err))
-			}
-		} else {
-			f.Close()
-			os.Remove(probe)
+		if err := runner.ProbeWritable(lib.DestDir, runner.CoordinatorWriteProbe); err != nil && !os.IsNotExist(err) {
+			out = append(out, fmt.Sprintf("Destination directory is not writable: %v", err))
 		}
 	}
 	if lib.HighResNodes.Enabled && len(lib.HighResNodes.AllowedNodes) == 0 {

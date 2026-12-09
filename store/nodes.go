@@ -48,6 +48,9 @@ type MountCheck struct {
 	DestWritable bool   `json:"dest_writable"`
 	Error        string `json:"error,omitempty"`
 	CheckedTS    int64  `json:"checked_ts"`
+	// WriteCheckedTS is when the destination write test last ran (it runs
+	// less often than the read-only checks; see runner.ProbeWritable).
+	WriteCheckedTS int64 `json:"write_checked_ts,omitempty"`
 }
 
 // OK reports whether the node can use the shared library paths.
