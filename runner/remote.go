@@ -380,6 +380,7 @@ func (r *RemoteCoordinator) deliverShared(ctx context.Context, a *Assignment, re
 			cleanup()
 			return fmt.Errorf("%s output name %q collides with the primary output or the source; change its file-name suffix", e.Role, e.Name)
 		}
+		noteReplace(rep, dest)
 		if err := moveFile(e.Path, dest); err != nil {
 			cleanup()
 			return fmt.Errorf("write %s output to %s: %v; %s", e.Role, dest, err, mappingHint(a.DestDir))
@@ -389,6 +390,7 @@ func (r *RemoteCoordinator) deliverShared(ctx context.Context, a *Assignment, re
 		rep.Log("info", fmt.Sprintf("shared mode: wrote %s output directly to %s (no upload)", e.Role, dest))
 	}
 	dest := filepath.Join(a.DestDir, name)
+	noteReplace(rep, dest)
 	if err := moveFile(res.OutputPath, dest); err != nil {
 		cleanup()
 		return fmt.Errorf("write output to %s: %v; %s", dest, err, mappingHint(a.DestDir))
@@ -434,3 +436,12 @@ func transportErr(err error) error {
 
 // IsUnauthorized reports whether err means the node must re-pair.
 func IsUnauthorized(err error) bool { return errors.Is(err, ErrUnauthorized) }
+
+// noteReplace logs when a delivery overwrites an existing file, which on SMB
+// shares can briefly leave a hidden .smbdelete file while a reader (media
+// server, Finder) still has the old one open.
+func noteReplace(rep plugin.Reporter, dest string) {
+	if _, err := os.Stat(dest); err == nil {
+		rep.Log("info", "replacing existing "+dest+" (on SMB shares, a client that still has the old file open may briefly keep it as a hidden .smbdelete file)")
+	}
+}

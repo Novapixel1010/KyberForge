@@ -44,6 +44,28 @@ services:
       # paths (right side) must be exactly the same as on the main server.
       # - /Volumes/Media/queue:/media/files
       # - /Volumes/Media/finished:/media/movies
+      # Alternative to /Volumes/... (SMB mounted in macOS): mount the share
+      # inside Docker with the CIFS volumes defined at the bottom. This skips
+      # the macOS SMB client and Docker Desktop file sharing, which can leave
+      # hidden .smbdelete... files behind (see the README).
+      # - media-queue:/media/files
+      # - media-finished:/media/movies
       # - ./certs:/certs:ro
     # ports:
     #   - "8888:8888"                    # only with KF_MODE=serve
+
+# CIFS volumes for shared mode (uncomment together with the two volume lines
+# above). Put SMB_USER / SMB_PASS in .env. uid/gid must match PUID/PGID.
+# volumes:
+#   media-queue:
+#     driver: local
+#     driver_opts:
+#       type: cifs
+#       device: //nas.local/media/queue
+#       o: "username=${SMB_USER},password=${SMB_PASS},uid=1000,gid=1000,vers=3.0,file_mode=0664,dir_mode=0775"
+#   media-finished:
+#     driver: local
+#     driver_opts:
+#       type: cifs
+#       device: //nas.local/media/finished
+#       o: "username=${SMB_USER},password=${SMB_PASS},uid=1000,gid=1000,vers=3.0,file_mode=0664,dir_mode=0775"

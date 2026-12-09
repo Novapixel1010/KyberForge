@@ -386,6 +386,9 @@ func (s *Scheduler) Finalize(ctx context.Context, nodeID string, jobID int64, p 
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 			return fmt.Errorf("create destination directory: %w", err)
 		}
+		if _, err := os.Stat(dst); err == nil {
+			s.event(ctx, jobID, "info", nodeID, "replacing existing "+dst+" (on SMB shares, a client that still has the old file open may briefly keep it as a hidden .smbdelete file)")
+		}
 		if err := moveFile(src, dst); err != nil {
 			return fmt.Errorf("move %s → %s: %w", src, dst, err)
 		}

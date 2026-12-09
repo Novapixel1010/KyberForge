@@ -145,12 +145,71 @@ To catch mismatches early:
 - The main server writes a `.kyberforge-library-id` marker into the source and destination
   folders.
 - A node in shared mode checks every minute that it sees the same marker at the same container
-  paths, and that the destination is writable.
+  paths. It tests that the destination is writable on the first check, after a change or
+  failure, and then every 10 minutes. The test rewrites one hidden file,
+  `.kyberforge-node-write-test`, in place and never deletes it (see
+  [`.smbdelete` files](#smbdelete-files-on-smb-shares-macos-nodes)). The main server keeps
+  `.kyberforge-write-test` the same way. Both are safe to ignore.
 - A node that fails the check (for example, an empty folder that exists only because the image
   created it) does not claim jobs. Its card and the dashboard show the exact reason.
 - The main server also confirms it can see every file a node writes before it marks the job
   done.
 - Switching a node back to network mode always works.
+
+#### `.smbdelete…` files on SMB shares (macOS nodes)
+
+Hidden files like `.smbdeleteYAA0a9d4.4` in the destination folder come from the **macOS SMB
+client**, not from KyberForge. When something on the Mac deletes or replaces a file on an SMB
+share while a Mac process still has it open, macOS renames it to `.smbdelete…` instead of
+deleting it, and removes it once the last handle closes. If that handle is never released
+cleanly, the file stays.
+
+With a Mac node in shared mode, the destination is usually an SMB share mounted in macOS and
+bind-mounted into Docker Desktop, whose file sharing can hold files open after the container
+closed them. Versions before this fix created and **deleted** a write-test file in the
+destination every minute, which could leave one `.smbdelete…` file per check. The write test
+now rewrites one persistent file in place and runs at most every 10 minutes, so KyberForge no
+longer deletes files in the destination during normal operation.
+
+A `.smbdelete…` file can still appear briefly when a job **replaces** an existing output that
+another client (Plex/Jellyfin, Finder previews) has open; the job log then says
+`replacing existing …`. That file disappears when the reader closes it.
+
+To avoid the macOS SMB client and Docker Desktop file sharing entirely, mount the share inside
+Docker with a CIFS volume (see the commented example in
+[`docker-arm/docker-compose.yml`](docker-arm/docker-compose.yml)).
+
+**Cleaning up existing `.smbdelete…` files safely.** They are files that were already deleted,
+so removing them loses nothing, but only remove them once nothing has them open:
+
+1. List them, on the Mac (adjust the path to your share):
+
+   ```bash
+   find /Volumes/Media/finished -name '.smbdelete*' -ls
+   ```
+
+2. Check that no process still has them open. On the Mac:
+
+   ```bash
+   sudo lsof 2>/dev/null | grep smbdelete
+   ```
+
+   On the SMB server (Samba, TrueNAS or Synology over SSH):
+
+   ```bash
+   sudo smbstatus -L | grep smbdelete
+   ```
+
+3. If either shows a handle, stop the Mac node first (`cd docker-arm && docker compose down`;
+   quitting Docker Desktop releases its file-sharing handles), then run step 2 again.
+4. With no open handles, delete them, from the Mac or on the server:
+
+   ```bash
+   find /Volumes/Media/finished -name '.smbdelete*' -print -delete
+   ```
+
+5. Verify the fix: start the node again, leave it running for a day, then repeat step 1. No
+   new files should appear, except briefly after a job replaced a file someone was reading.
 
 In network mode, a node container only needs `/config` and `/tmp/unmanic`; it doesn't mount the
 library:
