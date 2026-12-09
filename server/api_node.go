@@ -413,13 +413,13 @@ func (s *Server) handleNodePlaced(w http.ResponseWriter, r *http.Request) {
 	}
 	n := nodeFrom(r)
 	p := runner.Produced{Note: body.Note, Skipped: body.Skipped,
-		Primary: runner.Artifact{Role: "primary", Path: body.Path, Width: body.Width, Height: body.Height, Codec: body.Codec}}
+		Primary: runner.Artifact{Role: "primary", Path: body.Path, Width: body.Width, Height: body.Height, Codec: body.Codec, Size: body.Size}}
 	for _, e := range body.Extra {
 		role := e.Role
 		if role == "" {
 			role = "secondary"
 		}
-		p.Extra = append(p.Extra, runner.Artifact{Role: role, Path: e.Path, Note: e.Note, Width: e.Width, Height: e.Height, Codec: e.Codec, Downscaled: e.Downscaled})
+		p.Extra = append(p.Extra, runner.Artifact{Role: role, Path: e.Path, Note: e.Note, Width: e.Width, Height: e.Height, Codec: e.Codec, Downscaled: e.Downscaled, Size: e.Size})
 	}
 	if err := s.Sched.FinalizePlaced(r.Context(), n.ID, id, p); err != nil {
 		if errors.Is(err, store.ErrLeaseLost) {
@@ -427,6 +427,10 @@ func (s *Server) handleNodePlaced(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.Log.Error("shared-mode output rejected", "job", id, "node", n.Name, "path", body.Path, "err", err)
+		if errors.Is(err, runner.ErrOutputNotVisible) {
+			writeErrorCode(w, 422, "output_not_visible", err.Error())
+			return
+		}
 		writeError(w, 422, err.Error())
 		return
 	}

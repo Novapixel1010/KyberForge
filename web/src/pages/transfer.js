@@ -34,7 +34,38 @@ export function composeNoteHTML(lib) {
         <code>/library/Emby/encode:<b>/media/movies</b></code></div>
     </div>
     <span class="small">Both map to <code>/media/files</code> and <code>/media/movies</code> inside the container, so paths in the queue mean the same file on both machines.</span>
+    ${MAC_SMB_NOTE_HTML}
   </div></div>`;
+}
+
+// Shown wherever shared mode over SMB is relevant (kept in sync with runner.MacSMBNote).
+export const MAC_SMB_NOTE_HTML = `<div class="mac-smb-note small">${icon("alert")}<span><b>macOS + SMB is currently unstable.</b>
+  Sharing the library over SMB with macOS can make finished files invisible to the main server for a while, lock files and leave
+  hidden <code>.smbdelete…</code> files. Use <b>Network</b> transfer for macOS nodes, or for any node while a Mac is connected to the share.</span></div>`;
+
+// Banner for a node KyberForge paused by itself (or one close to it).
+export function pausedHTML(n) {
+  if (n.paused_reason) {
+    return `<div class="alert err paused-note" role="status">${icon("alert")}<div>
+      <b>Workers paused by KyberForge</b> <span class="muted small">${n.paused_ts ? fmtAgo(n.paused_ts) : ""}</span>
+      <div class="small">${esc(n.paused_reason)}</div>
+      <div class="row gap wrap paused-actions">
+        <button type="button" class="btn sm primary" data-pause-act="resume">${icon("check")}Resume workers</button>
+        ${!n.is_local && n.transfer_mode === "shared" ? `<button type="button" class="btn sm" data-pause-act="network">${icon("link")}Switch to network transfer &amp; resume</button>` : ""}
+      </div></div></div>`;
+  }
+  if (n.delivery_failures > 0 && n.workers_enabled) {
+    return `<div class="small t-warn paused-note">${icon("alert")} Last ${n.delivery_failures === 1 ? "delivery" : `${n.delivery_failures} deliveries`} from this node
+      couldn't be seen by the main server; KyberForge pauses the node if this keeps happening.</div>`;
+  }
+  return "";
+}
+
+export async function pausedAction(node, act) {
+  if (act === "network") {
+    return attempt(() => patch(`/nodes/${node.id}`, { transfer_mode: "network", workers_enabled: true }), `${node.name}: network transfer, workers resumed`);
+  }
+  return attempt(() => patch(`/nodes/${node.id}`, { workers_enabled: true }), `${node.name}: workers resumed`);
 }
 
 // Result of the node's own check of the shared paths.

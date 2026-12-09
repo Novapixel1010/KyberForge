@@ -333,6 +333,7 @@ type PlacedArtifact struct {
 	Height     int    `json:"height,omitempty"`
 	Codec      string `json:"codec,omitempty"`
 	Downscaled bool   `json:"downscaled"`
+	Size       int64  `json:"size,omitempty"`
 }
 
 // PlacedReport is sent by a shared-mode node after writing its outputs.
@@ -343,6 +344,7 @@ type PlacedReport struct {
 	Width   int              `json:"width,omitempty"`
 	Height  int              `json:"height,omitempty"`
 	Codec   string           `json:"codec,omitempty"`
+	Size    int64            `json:"size,omitempty"`
 	Extra   []PlacedArtifact `json:"extra,omitempty"`
 }
 
@@ -386,7 +388,7 @@ func (r *RemoteCoordinator) deliverShared(ctx context.Context, a *Assignment, re
 			return fmt.Errorf("write %s output to %s: %v; %s", e.Role, dest, err, mappingHint(a.DestDir))
 		}
 		written = append(written, dest)
-		report.Extra = append(report.Extra, PlacedArtifact{Role: e.Role, Path: dest, Note: e.Note, Width: e.Width, Height: e.Height, Codec: e.Codec, Downscaled: e.Downscaled})
+		report.Extra = append(report.Extra, PlacedArtifact{Role: e.Role, Path: dest, Note: e.Note, Width: e.Width, Height: e.Height, Codec: e.Codec, Downscaled: e.Downscaled, Size: fileSize(dest)})
 		rep.Log("info", fmt.Sprintf("shared mode: wrote %s output directly to %s (no upload)", e.Role, dest))
 	}
 	dest := filepath.Join(a.DestDir, name)
@@ -397,6 +399,7 @@ func (r *RemoteCoordinator) deliverShared(ctx context.Context, a *Assignment, re
 	}
 	written = append(written, dest)
 	report.Path = dest
+	report.Size = fileSize(dest)
 	rep.Log("info", "shared mode: wrote output directly to "+dest+" (no upload)")
 	if err := r.doJSON(ctx, http.MethodPost, path, report, nil); err != nil {
 		// The coordinator could not confirm the files; don't leave orphans it
@@ -444,4 +447,13 @@ func noteReplace(rep plugin.Reporter, dest string) {
 	if _, err := os.Stat(dest); err == nil {
 		rep.Log("info", "replacing existing "+dest+" (on SMB shares, a client that still has the old file open may briefly keep it as a hidden .smbdelete file)")
 	}
+}
+
+// fileSize is the size this node sees for path (0 if unknown); the main
+// server waits until it sees the same size before accepting the output.
+func fileSize(path string) int64 {
+	if fi, err := os.Stat(path); err == nil {
+		return fi.Size()
+	}
+	return 0
 }

@@ -33,6 +33,12 @@ type Scheduler struct {
 	OnChange func()
 	// DesiredPlugins returns repository packages nodes must sync.
 	DesiredPlugins func(ctx context.Context) []plugins.Sync
+	// VisibilityWait bounds re-checks of files a shared-mode node reports
+	// (0 = DefaultVisibilityWait, negative = check once).
+	VisibilityWait time.Duration
+	// PauseAfterDeliveryFailures pauses a node after this many consecutive
+	// shared-mode deliveries the main server can't see (0 = default, negative = never).
+	PauseAfterDeliveryFailures int
 
 	wasOnline map[string]bool
 }
@@ -289,6 +295,8 @@ type Artifact struct {
 	Height     int    `json:"height,omitempty"`
 	Codec      string `json:"codec,omitempty"`
 	Downscaled bool   `json:"downscaled"`
+	// Size is the byte size the node wrote (shared mode; 0 = unknown).
+	Size int64 `json:"size,omitempty"`
 }
 
 // Produced is a plugin result as the coordinator sees it.
@@ -433,22 +441,40 @@ func (s *Scheduler) FinalizePlaced(ctx context.Context, nodeID string, jobID int
 	if err != nil {
 		return err
 	}
-	check := func(role, placed, want string) error {
-		if filepath.Clean(placed) != want {
-			return fmt.Errorf("node reported the %s output at %q but it belongs at %q", role, placed, want)
-		}
-		if _, err := os.Stat(want); err != nil {
-			return fmt.Errorf("the node wrote %s, but the main server cannot see that file (%v). In shared mode the container paths "+
-				"(the right side of host:container volume mappings) must be identical on the main server and the node — "+
-				"both must map their library to %s and %s", want, err, lib.SourceDir, lib.DestDir)
-		}
-		return nil
+	if filepath.Clean(p.Primary.Path) != dest {
+		return fmt.Errorf("node reported the primary output at %q but it belongs at %q", p.Primary.Path, dest)
 	}
-	if err := check("primary", p.Primary.Path, dest); err != nil {
+	for i, e := range p.Extra {
+		if filepath.Clean(e.Path) != extraDests[i] {
+			return fmt.Errorf("node reported the %s output at %q but it belongs at %q", e.Role, e.Path, extraDests[i])
+		}
+	}
+	// SMB/NFS clients can take a moment to show a file another host just
+	// wrote: re-check briefly before failing (immediate when it's there).
+	wait := s.visibilityWait()
+	check := func(role, want string, size int64) error {
+		waited, err := awaitVisible(ctx, want, size, wait)
+		if err == nil {
+			if waited > 0 {
+				s.event(ctx, jobID, "info", nodeID, fmt.Sprintf("%s output became visible on the main server after %s (shared storage lag)", role, waited.Round(10*time.Millisecond)))
+			}
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		cause := fmt.Sprintf("%s: %v after waiting %s", want, err, waited.Round(100*time.Millisecond))
+		msg := fmt.Sprintf("the node wrote %s, but the main server still cannot see it (%v) after waiting %s. In shared mode the container paths "+
+			"(the right side of host:container volume mappings) must be identical on the main server and the node — "+
+			"both must map their library to %s and %s — and both must see the same storage. If they do, the share is lagging or locking files: %s",
+			want, err, waited.Round(100*time.Millisecond), lib.SourceDir, lib.DestDir, MacSMBNote)
+		return &notVisibleError{msg: msg + s.recordNotVisible(ctx, nodeID, jobID, cause)}
+	}
+	if err := check("primary", dest, p.Primary.Size); err != nil {
 		return err
 	}
 	for i, e := range p.Extra {
-		if err := check(e.Role, e.Path, extraDests[i]); err != nil {
+		if err := check(e.Role, extraDests[i], e.Size); err != nil {
 			return err
 		}
 	}
@@ -501,6 +527,7 @@ func (s *Scheduler) complete(ctx context.Context, j *store.Job, lib store.Librar
 	if err := s.Store.CompleteJob(ctx, j.ID, nodeID, dest, st.Size(), note, outputs); err != nil {
 		return err
 	}
+	_ = s.Store.ResetDeliveryFailures(ctx, nodeID)
 	_ = s.Store.SetFileStatus(ctx, j.FileID, "done", note)
 	// Outputs inside the watch folder are remembered as done so the scanner
 	// doesn't pick them up again (avoids transcode loops).

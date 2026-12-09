@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/novapixel1010/kyberforge/runner/plugin"
 	"github.com/novapixel1010/kyberforge/store"
@@ -29,7 +30,7 @@ func TestFinalizePlacedSharedMode(t *testing.T) {
 	ls.SourceDir, ls.DestDir = src, dst
 	st.SetLibrary(ctx, ls)
 	st.UpsertNode(ctx, &store.Node{ID: "n1", Name: "wsl", WorkersEnabled: true, WorkerCount: 1, TransferMode: store.TransferShared})
-	sched := &Scheduler{Store: st, Registry: plugin.NewRegistry(), Log: log}
+	sched := &Scheduler{Store: st, Registry: plugin.NewRegistry(), Log: log, VisibilityWait: 300 * time.Millisecond}
 
 	claim := func() *store.Job {
 		j := &store.Job{SourcePath: filepath.Join(src, "show", "ep.mkv"), RelPath: "show/ep.mkv", PluginID: "x", Size: 6}
@@ -76,7 +77,7 @@ func TestClaimSkipsSharedNodeWithBrokenMounts(t *testing.T) {
 	n := &store.Node{ID: "n1", Name: "wsl", WorkersEnabled: true, WorkerCount: 1, TransferMode: store.TransferShared}
 	n.Hardware.Mounts = &store.MountCheck{SourceDir: "/media/files", Error: "source /media/files not found on this node"}
 	st.UpsertNode(ctx, n)
-	sched := &Scheduler{Store: st, Registry: plugin.NewRegistry(), Log: log}
+	sched := &Scheduler{Store: st, Registry: plugin.NewRegistry(), Log: log, VisibilityWait: 300 * time.Millisecond}
 	st.EnqueueJob(ctx, &store.Job{SourcePath: "/media/files/a.mkv", RelPath: "a.mkv", PluginID: "x"})
 	if a, err := sched.Claim(ctx, "n1", "w1"); err != nil || a != nil {
 		t.Fatalf("broken shared node must not claim: %+v %v", a, err)

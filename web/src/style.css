@@ -544,6 +544,11 @@ pre.code.tall { max-height: 380px; }
 .node-card .transfer-choice { grid-template-columns: 1fr; }
 .wr-transfer { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 8px; padding-top: 10px; border-top: 1px solid var(--line); }
 .wr-transfer .row { align-items: center; }
+.paused-note { margin: 8px 0; }
+.paused-note .small { margin-top: 4px; }
+.paused-actions { margin-top: 8px; }
+.mac-smb-note { display: flex; gap: 8px; align-items: flex-start; margin-top: 10px; padding-top: 8px; border-top: 1px solid rgba(251, 191, 36, 0.25); }
+.mac-smb-note .icon { flex: none; margin-top: 2px; }
 .seg button .icon { width: 13px; height: 13px; margin-right: 4px; }
 @media (max-width: 900px) { .transfer-choice, .map-example { grid-template-columns: 1fr; } }
 .tc-title { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
