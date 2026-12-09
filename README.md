@@ -156,6 +156,32 @@ To catch mismatches early:
   done.
 - Switching a node back to network mode always works.
 
+> **Sharing via SMB with macOS is currently unstable.** When a Mac is connected to the SMB share
+> (as a node or just as a client), files a node has just written can stay invisible to the main
+> server for a while, get locked, or leave hidden `.smbdelete…` files. Use **Network** transfer
+> for macOS nodes, or for any node while a Mac is connected to the share.
+
+#### Delivery checks and automatic pause
+
+When a shared-mode node reports a finished file, the main server checks that it can see it
+before completing the job:
+
+- If the file is there with the size the node reported, the job completes immediately.
+- If it is missing, or still shorter than reported, the server re-checks with a short backoff
+  (250 ms, 500 ms, 1 s, …) for up to 3 seconds. This rides out SMB/NFS directory-cache lag right
+  after another host wrote the file. The job log notes `became visible on the main server after …`.
+- If the file still can't be seen, the delivery fails with `422` and code
+  `output_not_visible`. The error explains the mapping rule and the macOS SMB note.
+- After **2 consecutive** such failures, KyberForge **turns the node's workers off**. The
+  reason appears on the node's card (Settings → Nodes) and in Settings → Workers, with
+  **Resume workers** and **Switch to network transfer & resume** buttons. Turning the workers
+  back on clears the pause. Any successful delivery resets the count.
+- A wrong path reported by a node is a configuration error. It fails immediately and doesn't
+  count towards the pause.
+
+To tune this, set `KF_DELIVERY_VISIBILITY_WAIT` (e.g. `5s`; `0` = check once) and
+`KF_DELIVERY_FAILURE_PAUSE` (e.g. `3`; `0` = never pause) on the main server.
+
 #### `.smbdelete…` files on SMB shares (macOS nodes)
 
 Hidden files like `.smbdeleteYAA0a9d4.4` in the destination folder come from the **macOS SMB
@@ -479,6 +505,8 @@ documented in [`api/README.md`](api/README.md).
 | `CUSTOM_CA_CERT` | — | path of a PEM file with your root CA (e.g. `/certs/homelab-root.pem` with `./certs:/certs:ro`), trusted on top of the public roots (see [Custom root CA](#custom-root-ca-internal-https)) |
 | `KF_DEFAULT_REPO` | official repo URL | default plugin repository (`/config/plugins` holds installed packages) |
 | `KF_FFMPEG`, `KF_FFPROBE` | from `PATH` | override binary paths |
+| `KF_DELIVERY_VISIBILITY_WAIT` | `3s` | main server: how long to keep re-checking a file a shared-mode node reports before rejecting it (`0` = check once). See [Delivery checks](#delivery-checks-and-automatic-pause). |
+| `KF_DELIVERY_FAILURE_PAUSE` | `2` | main server: pause a node's workers after this many consecutive shared-mode deliveries it can't see (`0` = never) |
 | `PUID`, `PGID`, `TZ` | `1000`, `1000`, `Etc/UTC` | container user and timezone |
 
 ## Development

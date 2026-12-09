@@ -1,6 +1,6 @@
 import { patch, subscribe, get } from "../api.js";
 import { esc, icon, attempt, fmtAgo } from "../ui.js";
-import { transferSegHTML, mountStatusHTML, composeNoteHTML, setTransferMode } from "./transfer.js";
+import { transferSegHTML, mountStatusHTML, composeNoteHTML, setTransferMode, pausedHTML, pausedAction } from "./transfer.js";
 
 // The single place to switch workers on/off and set worker count per node.
 export function mount(el) {
@@ -18,7 +18,7 @@ export function mount(el) {
 
   function transferHTML(n) {
     const mode = n.transfer_mode || "network";
-    return `<div class="row between gap wrap">
+    return `${pausedHTML(n)}<div class="row between gap wrap">
         <span class="small"><b>File transfer</b> · <span class="muted">${n.is_local ? "reads and writes the library in place" : mode === "network"
           ? "downloads the source and uploads the result — adds extra copy time; best for remote/off-site nodes"
           : "uses its own mounts directly — no download or upload"}</span></span>
@@ -31,7 +31,7 @@ export function mount(el) {
     for (const n of nodes) {
       const box = list.querySelector(`[data-node="${CSS.escape(n.id)}"] [data-f="transfer"]`);
       if (!box) continue;
-      const sig = JSON.stringify([n.transfer_mode, n.online, n.hardware?.mounts?.error, n.hardware?.mounts?.source_ok, n.hardware?.mounts?.dest_writable, !!n.hardware?.mounts, lib?.source_dir, lib?.dest_dir]);
+      const sig = JSON.stringify([n.paused_reason, n.delivery_failures, n.workers_enabled, n.transfer_mode, n.online, n.hardware?.mounts?.error, n.hardware?.mounts?.source_ok, n.hardware?.mounts?.dest_writable, !!n.hardware?.mounts, lib?.source_dir, lib?.dest_dir]);
       if (!force && sigs[n.id] === sig) continue;
       const open = box.querySelector("details")?.open;
       sigs[n.id] = sig;
@@ -41,6 +41,11 @@ export function mount(el) {
   }
 
   list.addEventListener("click", async (e) => {
+    const pb = e.target.closest("[data-pause-act]");
+    if (pb) {
+      const n = nodes.find((x) => x.id === pb.closest("[data-node]").dataset.node);
+      return pausedAction(n, pb.dataset.pauseAct).catch(() => {});
+    }
     const tb = e.target.closest("[data-transfer]");
     if (tb) {
       const n = nodes.find((x) => x.id === tb.closest("[data-node]").dataset.node);

@@ -28,6 +28,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -126,6 +127,10 @@ func runServe(ctx context.Context, log *slog.Logger, args []string) error {
 	builderMode := fs.String("builder", env("KF_BUILDER", "off"), "in-app module builds: off | local (needs Go on PATH) (KF_BUILDER)")
 	builderCore := fs.String("builder-core-dir", env("KF_BUILDER_CORE_DIR", ""), "build from this local KyberForge checkout instead of the module proxy (KF_BUILDER_CORE_DIR)")
 	image := fs.String("image", env("KF_IMAGE", "ghcr.io/novapixel1010/kyberforge:latest"), "image used in onboarding snippets (KF_IMAGE)")
+	visWait := fs.Duration("delivery-visibility-wait", envDuration("KF_DELIVERY_VISIBILITY_WAIT", runner.DefaultVisibilityWait),
+		"how long to keep re-checking a file a shared-mode node reports before rejecting it; 0 = check once (KF_DELIVERY_VISIBILITY_WAIT)")
+	pauseAfter := fs.Int("delivery-failure-pause", envInt("KF_DELIVERY_FAILURE_PAUSE", runner.DefaultPauseAfterDeliveryFailures),
+		"pause a node after this many consecutive shared-mode deliveries the main server can't see; 0 = never (KF_DELIVERY_FAILURE_PAUSE)")
 	_ = fs.Parse(args)
 
 	v := version.Get()
@@ -146,7 +151,14 @@ func runServe(ctx context.Context, log *slog.Logger, args []string) error {
 
 	reg := registry()
 	hub := server.NewHub()
-	sched := &runner.Scheduler{Store: st, Registry: reg, Log: log.With("component", "scheduler"), CacheDir: *cacheDir, OnChange: hub.Notify}
+	sched := &runner.Scheduler{Store: st, Registry: reg, Log: log.With("component", "scheduler"), CacheDir: *cacheDir, OnChange: hub.Notify,
+		VisibilityWait: *visWait, PauseAfterDeliveryFailures: *pauseAfter}
+	if *visWait <= 0 {
+		sched.VisibilityWait = -1 // explicit 0: check once, no retries
+	}
+	if *pauseAfter <= 0 {
+		sched.PauseAfterDeliveryFailures = -1 // explicit 0: never pause
+	}
 	if err := sched.EnsureDefaults(ctx); err != nil {
 		return fmt.Errorf("install default plugins: %w", err)
 	}
@@ -282,4 +294,22 @@ func runNode(ctx context.Context, log *slog.Logger, args []string) error {
 		return err
 	}
 	return nil
+}
+
+func envDuration(k string, def time.Duration) time.Duration {
+	if v := os.Getenv(k); v != "" {
+		if d, err := time.ParseDuration(v); err == nil {
+			return d
+		}
+	}
+	return def
+}
+
+func envInt(k string, def int) int {
+	if v := os.Getenv(k); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			return n
+		}
+	}
+	return def
 }

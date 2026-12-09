@@ -73,15 +73,22 @@ type Node struct {
 	PairedTS       int64    `json:"paired_ts"`
 	LastSeenTS     int64    `json:"last_seen_ts"`
 	Online         bool     `json:"online"`
+	// DeliveryFailures counts consecutive shared-mode deliveries whose output
+	// the main server could not see; reset by any successful delivery.
+	DeliveryFailures int `json:"delivery_failures"`
+	// PausedReason is set when KyberForge turned the node's workers off by
+	// itself (cleared when a user turns them back on).
+	PausedReason string `json:"paused_reason,omitempty"`
+	PausedTS     int64  `json:"paused_ts,omitempty"`
 }
 
-const nodeCols = `id, name, is_local, key_hash, hardware, version, address, workers_enabled, worker_count, active_workers, created_ts, paired_ts, last_seen_ts, transfer_mode`
+const nodeCols = `id, name, is_local, key_hash, hardware, version, address, workers_enabled, worker_count, active_workers, created_ts, paired_ts, last_seen_ts, transfer_mode, delivery_failures, paused_reason, paused_ts`
 
 func scanNode(row interface{ Scan(...any) error }) (*Node, error) {
 	var n Node
 	var hw string
 	var local, enabled int
-	if err := row.Scan(&n.ID, &n.Name, &local, &n.KeyHash, &hw, &n.Version, &n.Address, &enabled, &n.WorkerCount, &n.ActiveWorkers, &n.CreatedTS, &n.PairedTS, &n.LastSeenTS, &n.TransferMode); err != nil {
+	if err := row.Scan(&n.ID, &n.Name, &local, &n.KeyHash, &hw, &n.Version, &n.Address, &enabled, &n.WorkerCount, &n.ActiveWorkers, &n.CreatedTS, &n.PairedTS, &n.LastSeenTS, &n.TransferMode, &n.DeliveryFailures, &n.PausedReason, &n.PausedTS); err != nil {
 		return nil, err
 	}
 	n.IsLocal, n.WorkersEnabled = local == 1, enabled == 1
@@ -188,7 +195,9 @@ func (s *Store) UpdateNode(ctx context.Context, id string, u NodeUpdate) error {
 	if err != nil {
 		return err
 	}
+	resume := false
 	if u.WorkersEnabled != nil {
+		resume = *u.WorkersEnabled && !n.WorkersEnabled
 		n.WorkersEnabled = *u.WorkersEnabled
 	}
 	if u.WorkerCount != nil {
@@ -203,8 +212,48 @@ func (s *Store) UpdateNode(ctx context.Context, id string, u NodeUpdate) error {
 		}
 		n.TransferMode = *u.TransferMode
 	}
-	_, err = s.db.ExecContext(ctx, `UPDATE nodes SET workers_enabled = ?, worker_count = ?, name = ?, transfer_mode = ? WHERE id = ?`,
-		boolInt(n.WorkersEnabled), n.WorkerCount, n.Name, n.TransferMode, id)
+	if resume || (u.TransferMode != nil && *u.TransferMode != TransferShared) {
+		// Turning workers back on (or leaving shared mode) is the user's
+		// "fixed it" signal: clear the automatic pause and its counter.
+		n.DeliveryFailures, n.PausedReason, n.PausedTS = 0, "", 0
+	}
+	_, err = s.db.ExecContext(ctx, `UPDATE nodes SET workers_enabled = ?, worker_count = ?, name = ?, transfer_mode = ?,
+		delivery_failures = ?, paused_reason = ?, paused_ts = ? WHERE id = ?`,
+		boolInt(n.WorkersEnabled), n.WorkerCount, n.Name, n.TransferMode, n.DeliveryFailures, n.PausedReason, n.PausedTS, id)
+	return err
+}
+
+// RecordDeliveryFailure counts one more consecutive delivery whose output the
+// main server could not see. When the count reaches pauseAfter (> 0) and the
+// node's workers are on, it turns them off and stores reason. It returns the
+// new count and whether this call paused the node.
+func (s *Store) RecordDeliveryFailure(ctx context.Context, id string, pauseAfter int, reason string) (int, bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, false, err
+	}
+	defer tx.Rollback()
+	var count, enabled int
+	if err := tx.QueryRowContext(ctx, `UPDATE nodes SET delivery_failures = delivery_failures + 1 WHERE id = ? RETURNING delivery_failures, workers_enabled`, id).Scan(&count, &enabled); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, false, ErrNotFound
+		}
+		return 0, false, err
+	}
+	paused := false
+	if pauseAfter > 0 && count >= pauseAfter && enabled == 1 {
+		if _, err := tx.ExecContext(ctx, `UPDATE nodes SET workers_enabled = 0, paused_reason = ?, paused_ts = ? WHERE id = ?`, reason, now(), id); err != nil {
+			return 0, false, err
+		}
+		paused = true
+	}
+	return count, paused, tx.Commit()
+}
+
+// ResetDeliveryFailures clears the consecutive-failure counter after a
+// successful delivery (no write when it is already zero).
+func (s *Store) ResetDeliveryFailures(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE nodes SET delivery_failures = 0 WHERE id = ? AND delivery_failures != 0`, id)
 	return err
 }
 

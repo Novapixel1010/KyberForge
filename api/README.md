@@ -322,7 +322,8 @@ as `last_scan` in the status snapshot.
   "created_ts": 1796274928,
   "paired_ts": 1796274928,
   "last_seen_ts": 1796274930,
-  "online": true
+  "online": true,
+  "delivery_failures": 0
 }
 ```
 
@@ -333,6 +334,8 @@ as `last_scan` in the status snapshot.
 | `transfer_mode` | `network` (default) or `shared`. See [transfer modes](#configure-workers-and-transfer-mode). |
 | `hardware.mounts` | Shared mode only: the node's own check of the library paths. When it fails, `error` explains why and the node claims no jobs. |
 | `hardware.plugin_errors` | Per-plugin reasons why a script package could not be synced to the node. |
+| `delivery_failures` | Consecutive shared-mode deliveries whose output the main server couldn't see. Any successful delivery resets it. |
+| `paused_reason`, `paused_ts` | Set when KyberForge turned the node's workers off by itself, by default after 2 consecutive `output_not_visible` failures. `PATCH /nodes/{id}` with `{"workers_enabled":true}` resumes the node and clears both, as does switching it to `transfer_mode: "network"`. |
 
 ```bash
 curl -s http://localhost:8888/api/v1/nodes
@@ -530,7 +533,7 @@ are missing or outdated from `GET /node/plugins/{id}/archive` and check the arch
 | `GET /node/jobs/{id}/source` | Network mode: download the input (supports `Range`). |
 | `PUT /node/jobs/{id}/artifact?role=&name=&note=&codec=&width=&height=&downscaled=` | Network mode: upload an additional output (e.g. `role=secondary`) as the raw body *before* the result. KyberForge stages it for this node and attempt only. |
 | `PUT /node/jobs/{id}/result?name=&note=&skipped=&width=&height=&codec=` | Network mode: upload the primary output as the raw body. KyberForge moves the staged artifacts and then the primary into the library. Delivery is all-or-nothing: if any move fails, files already moved are removed and the job fails. |
-| `POST /node/jobs/{id}/placed` `{"path","note","skipped","width","height","codec","extra":[{"role","path","note","width","height","codec","downscaled"}]}` | Shared mode: the node already wrote the outputs. KyberForge checks that each path belongs to this job and that it can see each file there. Otherwise it returns `422` and explains the mount mapping rule; the node then removes the files it wrote. |
+| `POST /node/jobs/{id}/placed` `{"path","note","skipped","width","height","codec","size","extra":[{"role","path","note","width","height","codec","downscaled","size"}]}` | Shared mode: the node already wrote the outputs. KyberForge checks that each path belongs to this job, and that it can see each file there with the reported `size`. A missing or short file is re-checked for up to `KF_DELIVERY_VISIBILITY_WAIT` (3 s). It then returns `422`: code `output_not_visible` for a file it still can't see (counted towards the automatic pause), and code `unprocessable` for a wrong path. The node then removes the files it wrote. |
 | `POST /node/jobs/{id}/fail` `{"reason","log_tail","cancelled"}` | Reports a failure or cancellation with its explicit reason and stderr. Staged artifacts are discarded. |
 
 The claim response (an assignment):

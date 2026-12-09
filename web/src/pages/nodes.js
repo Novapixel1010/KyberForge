@@ -1,6 +1,6 @@
 import { get, post, del, subscribe } from "../api.js";
 import { esc, icon, attempt, fmtAgo, fmtBytes, copyText, fmtDuration } from "../ui.js";
-import { transferChooserHTML, mountStatusHTML, composeNoteHTML, setTransferMode } from "./transfer.js";
+import { transferChooserHTML, mountStatusHTML, composeNoteHTML, setTransferMode, pausedHTML, pausedAction } from "./transfer.js";
 
 // Node onboarding: generate a one-time token, show ready-to-run snippets,
 // then verify the handshake and first heartbeat live.
@@ -115,6 +115,8 @@ kyberforge node --data ./kf-node --cache /tmp/kf-node${shared ? `
         <li>Encoding runs on the CPU: Docker on macOS has no GPU access, so keep the FFmpeg plugin on CPU (hardware
           settings fall back to software). Give Docker Desktop enough CPUs and memory.</li>
         <li>The image is local only (<code>kyberforge:arm64</code>). If Compose reports <em>No such image</em>, run the build step again.</li>
+        <li><b>Use Network transfer for this node:</b> sharing the library over SMB with macOS is currently unstable (files the main server
+          can't see yet, file locks, <code>.smbdelete…</code> files).</li>
       </ul>
       <p class="apple-build"><b>Build from the <code>docker-arm</code> folder</b> of the KyberForge repository:
         <code>cd docker-arm</code>, then <code>docker compose build</code> and <code>docker compose up -d</code>.</p>
@@ -243,6 +245,7 @@ kyberforge node --data ./kf-node --cache /tmp/kf-node${shared ? `
     const card = t.closest("[data-node]");
     const node = snap?.nodes.find((n) => n.id === card?.dataset.node);
     if (act === "repair" && node) return startWizard(node);
+    if (t.dataset.pauseAct && node) return pausedAction(node, t.dataset.pauseAct).catch(() => {});
     if (act === "unlink" && node) {
       if (!confirm(`Unlink ${node.name}? Its running jobs are re-queued and its key is revoked.`)) return;
       await attempt(() => del(`/nodes/${node.id}`), `${node.name} unlinked`).catch(() => {});
@@ -258,6 +261,7 @@ kyberforge node --data ./kf-node --cache /tmp/kf-node${shared ? `
         <span class="status-pill ${n.online ? "s-completed" : "s-failed"}">${n.online ? "online" : "offline"}</span>
       </div>
       <div class="muted small">${n.is_local ? "Runs inside the coordinator" : esc(n.address || "—")} · v${esc(n.version || "?")} · seen ${fmtAgo(n.last_seen_ts)}</div>
+      ${pausedHTML(n)}
       <div class="node-stats">
         <div><span class="muted small">Workers</span><b>${n.online ? n.active_workers : 0}/${n.workers_enabled ? n.worker_count : 0}</b><span class="small ${n.workers_enabled ? "t-ok" : "t-warn"}">${n.workers_enabled ? "on" : "off"}</span></div>
         <div><span class="muted small">CPU</span><b>${hw.cpus || "?"}</b><span class="small muted">threads</span></div>
@@ -282,7 +286,7 @@ kyberforge node --data ./kf-node --cache /tmp/kf-node${shared ? `
   // Re-render cards only when something visible changed (keeps radio clicks stable).
   let lastSig = "";
   function renderNodes(force = true) {
-    const sig = JSON.stringify(snap.nodes.map((n) => [n.id, n.online, n.transfer_mode, n.hardware?.mounts, n.active_workers, n.worker_count, n.workers_enabled, Math.floor(n.last_seen_ts / 30)]));
+    const sig = JSON.stringify(snap.nodes.map((n) => [n.id, n.online, n.transfer_mode, n.hardware?.mounts, n.active_workers, n.worker_count, n.workers_enabled, Math.floor(n.last_seen_ts / 30), n.paused_reason, n.delivery_failures]));
     if (!force && sig === lastSig) return;
     lastSig = sig;
     el.querySelector("#nodeList").innerHTML = snap.nodes.map(nodeCard).join("");
