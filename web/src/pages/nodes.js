@@ -76,12 +76,49 @@ export function mount(el) {
   -v /tmp/${slug}:/tmp/unmanic \\${runMedia}
   --device /dev/dri:/dev/dri \\
   ${w.image}`,
+      apple: `# Apple silicon: build the arm64 image on this Mac first (no prebuilt image).
+git clone https://github.com/novapixel1010/kyberforge.git
+cd kyberforge/docker-arm
+
+cat > .env <<'ENV'
+KF_SERVER_URL=${w.serverURL}
+KF_PAIR_TOKEN=${w.token}
+KF_NODE_NAME=${name}
+KF_CONTAINER_NAME=${slug}
+TZ=America/Denver
+ENV
+
+docker compose build
+docker compose up -d${shared ? `
+# Shared mode: in docker-compose.yml, uncomment the media volumes and map
+# this Mac's paths to the SAME container paths as the main server:
+#   - /Volumes/…/queue:${src}
+#   - /Volumes/…/output:${dst}` : ""}`,
       binary: `KF_SERVER_URL=${w.serverURL} \\
 KF_PAIR_TOKEN=${w.token} \\
 KF_NODE_NAME=${name} \\
 kyberforge node --data ./kf-node --cache /tmp/kf-node${shared ? `
 # shared mode: this machine must see the library at ${src} and ${dst}` : ""}`,
     };
+  }
+
+  // Deployment snippet tabs, in display order ("Apple silicon" right of "Binary").
+  const SNIP_TABS = [["compose", "Docker Compose"], ["docker", "docker run"], ["binary", "Binary"], ["apple", "Apple silicon"]];
+
+  function appleWarningHTML() {
+    return `<div class="alert warn apple-warn" role="alert">${icon("alert")}<div>
+      <b>Build an Apple silicon image first</b>
+      <p>The published image <code>${esc(wizard.image)}</code> is built for x86_64 (amd64) Linux hosts. On an M-series Mac it
+        would only run under slow emulation, and its <code>/dev/dri</code> GPU passthrough fails on macOS. Build a native
+        <code>linux/arm64</code> image on the Mac instead.</p>
+      <ul>
+        <li>Encoding runs on the CPU: Docker on macOS has no GPU access, so keep the FFmpeg plugin on CPU (hardware
+          settings fall back to software). Give Docker Desktop enough CPUs and memory.</li>
+        <li>The image is local only (<code>kyberforge:arm64</code>). If Compose reports <em>No such image</em>, run the build step again.</li>
+      </ul>
+      <p class="apple-build"><b>Build from the <code>docker-arm</code> folder</b> of the KyberForge repository:
+        <code>cd docker-arm</code>, then <code>docker compose build</code> and <code>docker compose up -d</code>.</p>
+    </div></div>`;
   }
 
   function step(n, label, state, detail = "") {
@@ -122,7 +159,8 @@ kyberforge node --data ./kf-node --cache /tmp/kf-node${shared ? `
         <div class="wz-left">
           <div class="token-box"><span class="muted small">Pairing token · single use · ${expired ? `<span class="t-err">expired</span>` : st !== "pending" ? `<span class="t-ok">used</span>` : `expires in ${fmtDuration(left)}`}</span>
             <div class="row gap"><code class="token">${esc(w.token)}</code><button class="icon-btn" data-copy="token" title="Copy token">${icon("copy")}</button></div></div>
-          <div class="seg">${["compose", "docker", "binary"].map((t) => `<button data-snip="${t}" class="${w.snippetTab === t ? "active" : ""}">${t === "compose" ? "Docker Compose" : t === "docker" ? "docker run" : "Binary"}</button>`).join("")}</div>
+          <div class="seg" role="group" aria-label="Deployment method">${SNIP_TABS.map(([t, label]) => `<button type="button" data-snip="${t}" class="${w.snippetTab === t ? "active" : ""}${t === "apple" ? " nocap" : ""}" aria-pressed="${w.snippetTab === t}">${label}</button>`).join("")}</div>
+          ${w.snippetTab === "apple" ? appleWarningHTML() : ""}
           <div class="code-wrap"><pre class="code">${esc(sn[w.snippetTab])}</pre><button class="btn sm copy-btn" data-copy="snippet">${icon("copy")}Copy</button></div>
           <p class="muted small">The token is exchanged for a permanent node key stored in the node's <code>/config/node.json</code>. ${w.repair ? "The old key stops working as soon as the node re-pairs." : ""}</p>
           ${w.transferMode === "shared" ? `<div class="alert warn small">${icon("alert")}<div>Shared mode: replace the <code>/path/on/this/host/…</code> placeholders with this machine's paths to the same storage. Keep the right-hand container paths exactly as shown — they must match the main server.</div></div>` : ""}

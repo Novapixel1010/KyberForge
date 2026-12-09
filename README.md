@@ -89,14 +89,37 @@ Go to **Settings → Nodes → Add node** and follow the guided flow:
 
 1. Name the node and confirm the server URL the node can reach. Set `KF_PUBLIC_URL` on the
    coordinator to pre-fill it.
-2. Copy the generated Docker Compose, `docker run` or binary snippet. It contains a
-   single-use pairing token that expires after 1 hour.
+2. Copy the generated Docker Compose, `docker run`, binary or **Apple silicon** snippet. It
+   contains a single-use pairing token that expires after 1 hour.
 3. The checklist updates live: *node connected → handshake & key exchange → first heartbeat
    verified → connection health*, along with the hardware the node detected.
 
 The token is exchanged for a permanent node key, stored in the node's `/config/node.json`.
 **Re-pair** issues a token bound to the existing node and rotates its key. **Unlink** revokes
 the key and returns the node's running jobs to the queue.
+
+### Apple silicon (M1–M4 Macs)
+
+The published image is built for x86_64 (amd64) Linux hosts. On an Apple silicon Mac it would
+only run under emulation, and its `/dev/dri` GPU passthrough fails on macOS. Build a native
+`linux/arm64` image instead from the [`docker-arm/`](docker-arm/) folder. The **Apple silicon**
+tab in the add-node flow shows this warning and a ready-made snippet:
+
+```bash
+git clone https://github.com/novapixel1010/kyberforge.git
+cd kyberforge/docker-arm
+cp .env.example .env    # KF_SERVER_URL, KF_PAIR_TOKEN, KF_NODE_NAME from the add-node flow
+docker compose build    # builds kyberforge:arm64 (build context: the repository root)
+docker compose up -d
+```
+
+- Docker on macOS has no GPU access, so FFmpeg encodes on the CPU (libx264/libx265/SVT-AV1).
+  Plugins set to VAAPI, QSV or NVENC fall back to software with a warning in the job log. Give
+  Docker Desktop enough CPUs and memory under **Settings → Resources**.
+- The image is local only (`pull_policy: never`). *No such image* means the build step hasn't
+  run yet.
+- Shared transfer mode: uncomment the media volumes in `docker-arm/docker-compose.yml` and keep
+  the container paths identical to the main server's.
 
 ### File transfer mode (per node)
 
