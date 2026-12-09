@@ -136,6 +136,8 @@ func runServe(ctx context.Context, log *slog.Logger, args []string) error {
 			return fmt.Errorf("create %s: %w", d, err)
 		}
 	}
+	// Uploads from a previous run can never be committed; start clean.
+	_ = os.RemoveAll(filepath.Join(*cacheDir, "uploads"))
 	st, err := store.Open(ctx, *dataDir, log)
 	if err != nil {
 		return err

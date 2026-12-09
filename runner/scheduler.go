@@ -279,8 +279,71 @@ func (s *Scheduler) leasedJob(ctx context.Context, nodeID string, jobID int64) (
 	return j, nil
 }
 
+// Artifact is one produced file handed to the scheduler.
+type Artifact struct {
+	Role       string `json:"role"` // primary | secondary
+	Path       string `json:"path"` // produced file (cache/upload), or the final path for placed outputs
+	Name       string `json:"name"` // destination file name
+	Note       string `json:"note,omitempty"`
+	Width      int    `json:"width,omitempty"`
+	Height     int    `json:"height,omitempty"`
+	Codec      string `json:"codec,omitempty"`
+	Downscaled bool   `json:"downscaled"`
+}
+
+// Produced is a plugin result as the coordinator sees it.
+type Produced struct {
+	Primary Artifact
+	Extra   []Artifact
+	Note    string
+	Skipped bool
+}
+
+// ProducedFromResult converts a plugin result.
+func ProducedFromResult(res *plugin.Result) Produced {
+	p := Produced{Note: res.Note, Skipped: res.Skipped,
+		Primary: Artifact{Role: "primary", Path: res.OutputPath, Name: res.OutputName, Width: res.Width, Height: res.Height, Codec: res.Codec}}
+	for _, e := range res.Extra {
+		role := e.Role
+		if role == "" {
+			role = "secondary"
+		}
+		p.Extra = append(p.Extra, Artifact{Role: role, Path: e.Path, Name: e.Name, Note: e.Note, Width: e.Width, Height: e.Height, Codec: e.Codec, Downscaled: e.Downscaled})
+	}
+	return p
+}
+
+// planDests computes and checks every destination before anything moves:
+// extras may not collide with the primary output, each other, or the source.
+func planDests(lib store.LibrarySettings, j *store.Job, p Produced) (string, []string, error) {
+	primary, err := destFor(lib, j, p.Primary.Name)
+	if err != nil {
+		return "", nil, err
+	}
+	seen := map[string]string{strings.ToLower(primary): "the primary output"}
+	extras := make([]string, len(p.Extra))
+	for i, e := range p.Extra {
+		if e.Name == "" {
+			return "", nil, fmt.Errorf("%s output has no file name", e.Role)
+		}
+		d, err := destFor(lib, j, e.Name)
+		if err != nil {
+			return "", nil, fmt.Errorf("%s output: %w", e.Role, err)
+		}
+		if filepath.Clean(d) == filepath.Clean(j.SourcePath) || strings.EqualFold(d, j.SourcePath) {
+			return "", nil, fmt.Errorf("%s output %q would overwrite the source file; change its file-name suffix", e.Role, e.Name)
+		}
+		if other, ok := seen[strings.ToLower(d)]; ok {
+			return "", nil, fmt.Errorf("%s output %q collides with %s at %s; change its file-name suffix", e.Role, e.Name, other, d)
+		}
+		seen[strings.ToLower(d)] = "the " + e.Role + " output"
+		extras[i] = d
+	}
+	return primary, extras, nil
+}
+
 func (s *Scheduler) completeSkipped(ctx context.Context, j *store.Job, nodeID, note string) error {
-	if err := s.Store.CompleteJob(ctx, j.ID, nodeID, "", 0, note); err != nil {
+	if err := s.Store.CompleteJob(ctx, j.ID, nodeID, "", 0, note, nil); err != nil {
 		return err
 	}
 	_ = s.Store.SetFileStatus(ctx, j.FileID, "done", note)
@@ -289,93 +352,161 @@ func (s *Scheduler) completeSkipped(ctx context.Context, j *store.Job, nodeID, n
 	return nil
 }
 
-// Finalize moves a produced file into the destination library and completes the job.
-// producedPath is a path on the coordinator's filesystem (local cache or upload).
-func (s *Scheduler) Finalize(ctx context.Context, nodeID string, jobID int64, producedPath, outputName, note string, skipped bool) error {
+// Finalize moves produced files (on the coordinator's filesystem: local cache
+// or uploads) into the destination library and completes the job. Delivery is
+// all-or-nothing: extras move first, the primary last, and anything already
+// moved is removed again if a later move fails.
+func (s *Scheduler) Finalize(ctx context.Context, nodeID string, jobID int64, p Produced) error {
 	j, err := s.leasedJob(ctx, nodeID, jobID)
 	if err != nil {
 		return err
 	}
-	if skipped {
-		return s.completeSkipped(ctx, j, nodeID, note)
+	if p.Skipped {
+		return s.completeSkipped(ctx, j, nodeID, p.Note)
 	}
 	lib, err := s.Store.Library(ctx)
 	if err != nil {
 		return err
 	}
-	dest, err := destFor(lib, j, outputName)
+	dest, extraDests, err := planDests(lib, j, p)
 	if err != nil {
 		return err
 	}
 	_, _ = s.Store.UpdateProgress(ctx, jobID, nodeID, store.ProgressUpdate{Stage: "moving", Progress: 0}, LeaseSeconds)
 	s.changed()
-	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
-		return fmt.Errorf("create destination directory: %w", err)
+	var moved []string
+	rollback := func() {
+		for _, m := range moved {
+			if os.Remove(m) == nil {
+				s.event(ctx, jobID, "warn", nodeID, "removed "+m+" because delivery did not complete")
+			}
+		}
 	}
-	if err := moveFile(producedPath, dest); err != nil {
-		return fmt.Errorf("move %s → %s: %w", producedPath, dest, err)
+	move := func(src, dst string) error {
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return fmt.Errorf("create destination directory: %w", err)
+		}
+		if err := moveFile(src, dst); err != nil {
+			return fmt.Errorf("move %s → %s: %w", src, dst, err)
+		}
+		return nil
+	}
+	for i, e := range p.Extra {
+		if err := move(e.Path, extraDests[i]); err != nil {
+			rollback()
+			return fmt.Errorf("%s output: %w", e.Role, err)
+		}
+		moved = append(moved, extraDests[i])
+		s.event(ctx, jobID, "info", nodeID, fmt.Sprintf("moved %s output to %s", e.Role, extraDests[i]))
+	}
+	if err := move(p.Primary.Path, dest); err != nil {
+		rollback()
+		return err
 	}
 	s.event(ctx, jobID, "info", nodeID, "moved output to "+dest)
-	return s.complete(ctx, j, lib, nodeID, dest, note)
+	return s.complete(ctx, j, lib, nodeID, p, dest, extraDests)
 }
 
-// FinalizePlaced completes a job whose output a shared-mode node already wrote
-// into the library itself. The coordinator must be able to see the file at the
-// same path, which only holds if both sides map the same container paths.
-func (s *Scheduler) FinalizePlaced(ctx context.Context, nodeID string, jobID int64, placedPath, note string, skipped bool) error {
+// FinalizePlaced completes a job whose outputs a shared-mode node already wrote
+// into the library itself. The coordinator must be able to see every file at
+// the same path, which only holds if both sides map the same container paths.
+func (s *Scheduler) FinalizePlaced(ctx context.Context, nodeID string, jobID int64, p Produced) error {
 	j, err := s.leasedJob(ctx, nodeID, jobID)
 	if err != nil {
 		return err
 	}
-	if skipped {
-		return s.completeSkipped(ctx, j, nodeID, note)
+	if p.Skipped {
+		return s.completeSkipped(ctx, j, nodeID, p.Note)
 	}
 	lib, err := s.Store.Library(ctx)
 	if err != nil {
 		return err
 	}
-	want, err := destFor(lib, j, filepath.Base(placedPath))
+	p.Primary.Name = filepath.Base(p.Primary.Path)
+	for i := range p.Extra {
+		p.Extra[i].Name = filepath.Base(p.Extra[i].Path)
+	}
+	dest, extraDests, err := planDests(lib, j, p)
 	if err != nil {
 		return err
 	}
-	if filepath.Clean(placedPath) != want {
-		return fmt.Errorf("node reported output at %q but this job's output belongs at %q", placedPath, want)
+	check := func(role, placed, want string) error {
+		if filepath.Clean(placed) != want {
+			return fmt.Errorf("node reported the %s output at %q but it belongs at %q", role, placed, want)
+		}
+		if _, err := os.Stat(want); err != nil {
+			return fmt.Errorf("the node wrote %s, but the main server cannot see that file (%v). In shared mode the container paths "+
+				"(the right side of host:container volume mappings) must be identical on the main server and the node — "+
+				"both must map their library to %s and %s", want, err, lib.SourceDir, lib.DestDir)
+		}
+		return nil
 	}
-	if _, err := os.Stat(want); err != nil {
-		return fmt.Errorf("the node wrote %s, but the main server cannot see that file (%v). In shared mode the container paths "+
-			"(the right side of host:container volume mappings) must be identical on the main server and the node — "+
-			"both must map their library to %s and %s", want, err, lib.SourceDir, lib.DestDir)
+	if err := check("primary", p.Primary.Path, dest); err != nil {
+		return err
 	}
-	s.event(ctx, jobID, "info", nodeID, "node wrote output directly to "+want+" (shared mount)")
-	return s.complete(ctx, j, lib, nodeID, want, note)
+	for i, e := range p.Extra {
+		if err := check(e.Role, e.Path, extraDests[i]); err != nil {
+			return err
+		}
+	}
+	s.event(ctx, jobID, "info", nodeID, "node wrote output directly to "+dest+" (shared mount)")
+	for i, e := range p.Extra {
+		s.event(ctx, jobID, "info", nodeID, fmt.Sprintf("node wrote %s output directly to %s (shared mount)", e.Role, extraDests[i]))
+	}
+	return s.complete(ctx, j, lib, nodeID, p, dest, extraDests)
 }
 
-// complete records a finished output: size note, optional source deletion,
+// complete records finished outputs: size note, optional source deletion,
 // job/file status, and loop protection for outputs inside the watch folder.
-func (s *Scheduler) complete(ctx context.Context, j *store.Job, lib store.LibrarySettings, nodeID, dest, note string) error {
+func (s *Scheduler) complete(ctx context.Context, j *store.Job, lib store.LibrarySettings, nodeID string, p Produced, dest string, extraDests []string) error {
 	st, err := os.Stat(dest)
 	if err != nil {
 		return err
 	}
+	note := p.Note
 	if j.Size > 0 {
 		delta := float64(st.Size()-j.Size) / float64(j.Size) * 100
 		note = fmt.Sprintf("%s · %s → %s (%+.0f%%)", note, humanBytes(j.Size), humanBytes(st.Size()), delta)
 	}
-	if lib.DeleteSource && filepath.Clean(dest) != filepath.Clean(j.SourcePath) {
+	outputs := []store.JobOutput{{Role: "primary", Path: dest, Size: st.Size(), Width: p.Primary.Width, Height: p.Primary.Height, Codec: p.Primary.Codec}}
+	paths := []string{dest}
+	for i, e := range p.Extra {
+		var size int64
+		if fi, err := os.Stat(extraDests[i]); err == nil {
+			size = fi.Size()
+		}
+		outputs = append(outputs, store.JobOutput{Role: e.Role, Path: extraDests[i], Size: size, Width: e.Width, Height: e.Height,
+			Codec: e.Codec, Downscaled: e.Downscaled, Note: e.Note})
+		paths = append(paths, extraDests[i])
+		desc := fmt.Sprintf("%dx%d", e.Width, e.Height)
+		if e.Downscaled {
+			desc += " downscaled"
+		}
+		note = fmt.Sprintf("%s · + %s %s (%s, %s)", note, e.Role, filepath.Base(extraDests[i]), desc, humanBytes(size))
+	}
+	replacedSource := false
+	for _, op := range paths {
+		replacedSource = replacedSource || filepath.Clean(op) == filepath.Clean(j.SourcePath)
+	}
+	if lib.DeleteSource && !replacedSource {
 		if err := os.Remove(j.SourcePath); err != nil {
 			s.event(ctx, j.ID, "warn", nodeID, "could not delete source: "+err.Error())
 		} else {
 			s.event(ctx, j.ID, "info", nodeID, "deleted source "+j.SourcePath)
 		}
 	}
-	if err := s.Store.CompleteJob(ctx, j.ID, nodeID, dest, st.Size(), note); err != nil {
+	if err := s.Store.CompleteJob(ctx, j.ID, nodeID, dest, st.Size(), note, outputs); err != nil {
 		return err
 	}
 	_ = s.Store.SetFileStatus(ctx, j.FileID, "done", note)
-	// If the output landed inside the watch folder, remember it as done so the
-	// scanner doesn't pick it up again (avoids transcode loops).
-	if lib.SourceDir != "" && strings.HasPrefix(filepath.Clean(dest), filepath.Clean(lib.SourceDir)+string(os.PathSeparator)) {
-		_ = s.Store.UpsertFile(ctx, &store.LibraryFile{Path: dest, Size: st.Size(), MTime: st.ModTime().Unix(), Status: "done", Reason: "output of job " + fmt.Sprint(j.ID)})
+	// Outputs inside the watch folder are remembered as done so the scanner
+	// doesn't pick them up again (avoids transcode loops).
+	for _, op := range outputs {
+		if lib.SourceDir != "" && strings.HasPrefix(filepath.Clean(op.Path), filepath.Clean(lib.SourceDir)+string(os.PathSeparator)) {
+			if fi, err := os.Stat(op.Path); err == nil {
+				_ = s.Store.UpsertFile(ctx, &store.LibraryFile{Path: op.Path, Size: fi.Size(), MTime: fi.ModTime().Unix(), Status: "done", Reason: fmt.Sprintf("%s output of job %d", op.Role, j.ID)})
+			}
+		}
 	}
 	s.event(ctx, j.ID, "info", nodeID, "completed: "+note)
 	s.changed()

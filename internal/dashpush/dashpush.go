@@ -145,21 +145,23 @@ type Encoding struct {
 
 // Finished is a completed or failed job.
 type Finished struct {
-	JobID      int64      `json:"job_id"`
-	Key        string     `json:"key"`
-	Title      string     `json:"title"`
-	File       string     `json:"file"`
-	Path       string     `json:"path"`
-	OutputPath string     `json:"output_path,omitempty"`
-	OutputSize int64      `json:"output_size,omitempty"`
-	Size       int64      `json:"size"`
-	Status     string     `json:"status"` // completed | failed | cancelled
-	Node       string     `json:"node"`
-	Note       string     `json:"note,omitempty"`
-	Error      string     `json:"error,omitempty"`
-	StartedAt  *time.Time `json:"started_at,omitempty"`
-	FinishedAt time.Time  `json:"finished_at"`
-	TookSecs   int64      `json:"took_s,omitempty"`
+	JobID      int64  `json:"job_id"`
+	Key        string `json:"key"`
+	Title      string `json:"title"`
+	File       string `json:"file"`
+	Path       string `json:"path"`
+	OutputPath string `json:"output_path,omitempty"`
+	OutputSize int64  `json:"output_size,omitempty"`
+	// Outputs lists every delivered file (role "primary", "secondary").
+	Outputs    []store.JobOutput `json:"outputs,omitempty"`
+	Size       int64             `json:"size"`
+	Status     string            `json:"status"` // completed | failed | cancelled
+	Node       string            `json:"node"`
+	Note       string            `json:"note,omitempty"`
+	Error      string            `json:"error,omitempty"`
+	StartedAt  *time.Time        `json:"started_at,omitempty"`
+	FinishedAt time.Time         `json:"finished_at"`
+	TookSecs   int64             `json:"took_s,omitempty"`
 }
 
 // NodeStatus is a compact node summary.
@@ -229,7 +231,7 @@ func Build(ctx context.Context, st *store.Store, src Source, reason string) (*Pa
 	}
 	for _, j := range done {
 		f := Finished{JobID: j.ID, Key: keyOf(j.SourcePath), Title: titleOf(j.SourcePath), File: filepath.Base(j.SourcePath), Path: j.SourcePath,
-			OutputPath: j.OutputPath, OutputSize: j.OutputSize, Size: j.Size, Status: j.Status, Node: j.NodeName, Note: j.Note, Error: j.Error,
+			OutputPath: j.OutputPath, OutputSize: j.OutputSize, Outputs: j.Outputs, Size: j.Size, Status: j.Status, Node: j.NodeName, Note: j.Note, Error: j.Error,
 			FinishedAt: ts(j.FinishedTS)}
 		if j.StartedTS > 0 {
 			sa := ts(j.StartedTS)

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -35,6 +36,74 @@ type Plugin struct{}
 func New() *Plugin { return &Plugin{} }
 
 var hwShow = map[string][]string{"hw_accel": {"vaapi", "qsv"}}
+
+var secShow = map[string][]string{"secondary_enabled": {"true"}}
+
+// secondaryBoxes maps the target-size option to a bounding box.
+var secondaryBoxes = map[string][2]int{"1440": {2560, 1440}, "1080": {1920, 1080}, "720": {1280, 720}, "480": {854, 480}}
+
+var suffixRe = regexp.MustCompile(`^[A-Za-z0-9 ._()\[\]-]{1,40}$`)
+
+// ValidateConfig implements plugin.ConfigValidator (checked when saving).
+func (p *Plugin) ValidateConfig(cfg plugin.Config) error {
+	if !cfg.Bool("secondary_enabled") {
+		return nil
+	}
+	suf := cfg.String("secondary_suffix")
+	if strings.TrimSpace(strings.Trim(suf, ".")) == "" {
+		return errors.New("Secondary output: the file-name suffix can't be empty — it keeps the secondary file from overwriting the main one")
+	}
+	if !suffixRe.MatchString(suf) {
+		return fmt.Errorf("Secondary output: suffix %q may only contain letters, digits, space and . _ - ( ) [ ] (max 40), no slashes", suf)
+	}
+	return nil
+}
+
+// FitBox scales w×h down to fit inside maxW×maxH, keeping the aspect ratio and
+// returning even dimensions (required by most encoders). It never upscales:
+// scaled is false when the source already fits.
+func FitBox(w, h, maxW, maxH int) (nw, nh int, scaled bool) {
+	if w <= 0 || h <= 0 || maxW <= 0 || maxH <= 0 || (w <= maxW && h <= maxH) {
+		return w, h, false
+	}
+	f := math.Min(float64(maxW)/float64(w), float64(maxH)/float64(h))
+	even := func(v float64, limit int) int {
+		n := int(math.Round(v))
+		if n > limit {
+			n = limit
+		}
+		n -= n % 2
+		if n < 2 {
+			n = 2
+		}
+		return n
+	}
+	return even(float64(w)*f, maxW), even(float64(h)*f, maxH), true
+}
+
+// secondaryConfig derives the encode settings of the secondary copy from the
+// main config: codec/container/quality/audio overrides, no main extra args.
+func secondaryConfig(cfg plugin.Config) plugin.Config {
+	sc := plugin.Config{}
+	for k, v := range cfg {
+		sc[k] = v
+	}
+	if c := cfg.String("secondary_codec"); c != "same" {
+		sc["target_codec"] = c
+	}
+	if c := cfg.String("secondary_container"); c != "same" {
+		sc["container"] = c
+	}
+	sc["quality"] = cfg.Int("secondary_quality")
+	sc["max_height"] = "none"
+	sc["extra_args"] = cfg.String("secondary_extra_args")
+	if cfg.String("secondary_audio") == "aac" {
+		sc["audio_codec"] = "aac"
+		sc["audio_bitrate"] = "160k"
+		sc["audio_channels"] = 2
+	}
+	return sc
+}
 
 // Manifest implements plugin.Executor.
 func (p *Plugin) Manifest() plugin.Manifest {
@@ -80,6 +149,30 @@ func (p *Plugin) Manifest() plugin.Manifest {
 				Help: "Comma-separated list of extensions this plugin will pick up from the library."},
 			{Key: "extra_args", Label: "Extra output arguments", Type: plugin.FieldString, Default: "", Group: "Output", Placeholder: "-pix_fmt yuv420p10le -preset 6",
 				Help: "Advanced. These arguments are appended before the output path. Separate each argument and its value with a space, e.g. -pix_fmt yuv420p10le -preset 6 (not -pix_fmt=yuv420p10le)."},
+
+			// Secondary output (off by default; existing configs are unaffected).
+			{Key: "secondary_enabled", Label: "Also create a secondary, more compatible copy", Type: plugin.FieldBool, Default: false, Group: "Secondary output",
+				Help: "For older TVs, phones and low-bandwidth streaming. Encoded from the original source after the main file; both files are written to the destination folder. If either encode fails, neither is delivered."},
+			{Key: "secondary_suffix", Label: "File-name suffix", Type: plugin.FieldString, Default: ".compat", Group: "Secondary output", ShowIf: secShow,
+				Placeholder: ".compat",
+				Help:        "Added before the extension: Movie.mkv → Movie.compat.mp4 next to it. Letters, digits, space and . _ - ( ) [ ] only; must make the name differ from the main file."},
+			{Key: "secondary_codec", Label: "Video codec", Type: plugin.FieldSelect, Default: "h264", Group: "Secondary output", ShowIf: secShow,
+				Help:    "H.264 plays almost everywhere.",
+				Options: []plugin.Option{{Value: "h264", Label: "H.264 / AVC (most compatible)"}, {Value: "hevc", Label: "HEVC / H.265"}, {Value: "av1", Label: "AV1"}, {Value: "same", Label: "Same as main output"}}},
+			{Key: "secondary_container", Label: "Container", Type: plugin.FieldSelect, Default: "mp4", Group: "Secondary output", ShowIf: secShow,
+				Options: []plugin.Option{{Value: "mp4", Label: "MPEG-4 (.mp4, most compatible)"}, {Value: "mkv", Label: "Matroska (.mkv)"}, {Value: "same", Label: "Same as main output"}}},
+			{Key: "secondary_quality", Label: "Quality (CRF / QP / CQ)", Type: plugin.FieldInt, Default: 23, Min: plugin.IntPtr(0), Max: plugin.IntPtr(63), Group: "Secondary output", ShowIf: secShow},
+			{Key: "secondary_audio", Label: "Audio", Type: plugin.FieldSelect, Default: "aac", Group: "Secondary output", ShowIf: secShow,
+				Help:    "Stereo AAC avoids codecs many players and the MP4 container can't handle (TrueHD, DTS).",
+				Options: []plugin.Option{{Value: "aac", Label: "AAC stereo 160k (most compatible)"}, {Value: "same", Label: "Same as main output"}}},
+			{Key: "secondary_downscale", Label: "Downscale the secondary copy", Type: plugin.FieldBool, Default: false, Group: "Secondary output", ShowIf: secShow,
+				Help: "Fits the video inside the target size, keeps the aspect ratio and even dimensions, and never upscales smaller sources."},
+			{Key: "secondary_max", Label: "Target size", Type: plugin.FieldSelect, Default: "720", Group: "Secondary output",
+				ShowIf:  map[string][]string{"secondary_enabled": {"true"}, "secondary_downscale": {"true"}},
+				Options: []plugin.Option{{Value: "1440", Label: "1440p (2560×1440)"}, {Value: "1080", Label: "1080p (1920×1080)"}, {Value: "720", Label: "720p (1280×720)"}, {Value: "480", Label: "480p (854×480)"}}},
+			{Key: "secondary_extra_args", Label: "Extra output arguments (secondary)", Type: plugin.FieldString, Default: "", Group: "Secondary output", ShowIf: secShow,
+				Placeholder: "-profile:v high -level 4.1",
+				Help:        "Advanced. Appended before the secondary output path; each argument and its value separated by a space. The main output's extra arguments are not applied here."},
 		},
 	}
 }
@@ -215,14 +308,24 @@ func presetFor(enc, preset string) []string {
 	return nil
 }
 
-// BuildArgs constructs the ffmpeg command line. Exposed for tests.
+// BuildArgs constructs the ffmpeg command line for the main output. Exposed for tests.
 func BuildArgs(in, out string, info *probe.Info, cfg plugin.Config, accel string) []string {
+	return buildArgs(in, out, info, cfg, accel, 0, 0)
+}
+
+// BuildScaledArgs is BuildArgs with an exact output size (secondary copy).
+func BuildScaledArgs(in, out string, info *probe.Info, cfg plugin.Config, accel string, w, h int) []string {
+	return buildArgs(in, out, info, cfg, accel, w, h)
+}
+
+func buildArgs(in, out string, info *probe.Info, cfg plugin.Config, accel string, sw, sh int) []string {
 	codec := cfg.String("target_codec")
 	enc := encoderFor(codec, accel)
 	dev := cfg.String("hw_device")
 	q := strconv.Itoa(cfg.Int("quality"))
 	maxH, _ := strconv.Atoi(cfg.String("max_height"))
 	scale := info != nil && maxH > 0 && info.Height > maxH
+	exact := sw > 0 && sh > 0
 	container := cfg.String("container")
 
 	args := []string{"-hide_banner", "-nostdin", "-y", "-loglevel", "warning", "-nostats", "-progress", "pipe:1"}
@@ -232,21 +335,29 @@ func BuildArgs(in, out string, info *probe.Info, cfg plugin.Config, accel string
 		args = append(args, "-vaapi_device", dev, "-hwaccel", "vaapi", "-hwaccel_output_format", "vaapi")
 		// format=nv12|vaapi,hwupload works whether or not decode stayed on the GPU.
 		vf = append(vf, "format=nv12|vaapi", "hwupload")
-		if scale {
+		if exact {
+			vf = append(vf, fmt.Sprintf("scale_vaapi=w=%d:h=%d", sw, sh))
+		} else if scale {
 			vf = append(vf, fmt.Sprintf("scale_vaapi=w=-2:h=%d", maxH))
 		}
 	case "qsv":
 		args = append(args, "-hwaccel", "qsv", "-qsv_device", dev, "-hwaccel_output_format", "qsv")
-		if scale {
+		if exact {
+			vf = append(vf, fmt.Sprintf("scale_qsv=w=%d:h=%d", sw, sh))
+		} else if scale {
 			vf = append(vf, fmt.Sprintf("scale_qsv=w=-1:h=%d", maxH))
 		}
 	case "nvenc":
 		args = append(args, "-hwaccel", "cuda", "-hwaccel_output_format", "cuda")
-		if scale {
+		if exact {
+			vf = append(vf, fmt.Sprintf("scale_cuda=%d:%d", sw, sh))
+		} else if scale {
 			vf = append(vf, fmt.Sprintf("scale_cuda=-2:%d", maxH))
 		}
 	default:
-		if scale {
+		if exact {
+			vf = append(vf, fmt.Sprintf("scale=%d:%d", sw, sh))
+		} else if scale {
 			vf = append(vf, fmt.Sprintf("scale=-2:%d", maxH))
 		}
 	}
@@ -297,6 +408,9 @@ func BuildArgs(in, out string, info *probe.Info, cfg plugin.Config, accel string
 	switch cfg.String("audio_codec") {
 	case "aac":
 		args = append(args, "-c:a", "aac", "-b:a", cfg.String("audio_bitrate"))
+		if ch := cfg.Int("audio_channels"); ch > 0 {
+			args = append(args, "-ac", strconv.Itoa(ch))
+		}
 	case "opus":
 		args = append(args, "-c:a", "libopus", "-b:a", cfg.String("audio_bitrate"))
 	default:
@@ -350,11 +464,106 @@ func (p *Plugin) Execute(ctx context.Context, t *plugin.Task, r plugin.Reporter)
 			r.Log("warn", fmt.Sprintf("extra argument %q looks like -option=value; FFmpeg expects the option and value separated by a space (e.g. %s %s)", a, a[:strings.Index(a, "=")], a[strings.Index(a, "=")+1:]))
 		}
 	}
+	secondary := cfg.Bool("secondary_enabled")
+	if secondary {
+		if err := p.ValidateConfig(cfg); err != nil {
+			return nil, &plugin.Error{Reason: err.Error()}
+		}
+	}
+	pr := r
+	if secondary {
+		pr = &scaledReporter{Reporter: r, lo: 0, hi: 0.6}
+	}
 	args := BuildArgs(t.InputPath, out, info, cfg, accel)
-	r.Log("info", "ffmpeg "+quoteArgs(args))
+	r.Log("info", "main output: ffmpeg "+quoteArgs(args))
 	r.Stage("encoding")
 	r.Progress(0)
+	start := time.Now()
+	outInfo, speed, err := runEncode(ctx, args, out, info, pr)
+	if err != nil {
+		return nil, err
+	}
+	note := fmt.Sprintf("%s → %s %dx%d (%s) in %s", info.Codec, outInfo.Codec, outInfo.Width, outInfo.Height, encoderFor(cfg.String("target_codec"), accel), time.Since(start).Round(time.Second))
+	if speed != "" {
+		note += ", " + speed
+	}
+	res := &plugin.Result{OutputPath: out, OutputName: base + ext, Note: note, Width: outInfo.Width, Height: outInfo.Height, Codec: outInfo.Codec}
+	if !secondary {
+		return res, nil
+	}
 
+	// Secondary copy: encoded from the original source (never from the main
+	// output) so quality loss doesn't compound.
+	sc := secondaryConfig(cfg)
+	sext := "." + sc.String("container")
+	sname := base + cfg.String("secondary_suffix") + sext
+	if strings.EqualFold(sname, base+ext) || strings.EqualFold(sname, filepath.Base(t.InputPath)) {
+		return nil, &plugin.Error{Reason: fmt.Sprintf("secondary output name %q would collide with the main output or the source; change the suffix", sname)}
+	}
+	sout := filepath.Join(t.WorkDir, "secondary", sname)
+	if err := os.MkdirAll(filepath.Dir(sout), 0o755); err != nil {
+		return nil, err
+	}
+	saccel, swarn, err := resolveAccel(sc, t.Hardware)
+	if err != nil {
+		return nil, &plugin.Error{Reason: "secondary output: " + err.Error()}
+	}
+	if swarn != "" {
+		r.Log("warn", "secondary output: "+swarn)
+	}
+	sw, sh, downscaled := 0, 0, false
+	if cfg.Bool("secondary_downscale") {
+		box, ok := secondaryBoxes[cfg.String("secondary_max")]
+		if !ok {
+			box = secondaryBoxes["720"]
+		}
+		w, h := displaySize(info)
+		if nw, nh, scaled := FitBox(w, h, box[0], box[1]); scaled {
+			sw, sh, downscaled = nw, nh, true
+			r.Log("info", fmt.Sprintf("secondary output: downscaling %dx%d → %dx%d (fits %dx%d)", w, h, nw, nh, box[0], box[1]))
+		} else {
+			r.Log("info", fmt.Sprintf("secondary output: source %dx%d already fits %dx%d, not upscaling", w, h, box[0], box[1]))
+		}
+	}
+	sargs := BuildScaledArgs(t.InputPath, sout, info, sc, saccel, sw, sh)
+	r.Log("info", "secondary output: ffmpeg "+quoteArgs(sargs))
+	r.Stage("secondary")
+	sstart := time.Now()
+	sInfo, _, err := runEncode(ctx, sargs, sout, info, &scaledReporter{Reporter: r, lo: 0.6, hi: 1})
+	if err != nil {
+		os.Remove(sout)
+		var pe *plugin.Error
+		if errors.As(err, &pe) {
+			pe.Reason = "secondary output failed (main output discarded): " + pe.Reason
+		}
+		return nil, err
+	}
+	snote := fmt.Sprintf("%s %dx%d (%s) in %s", sInfo.Codec, sInfo.Width, sInfo.Height, encoderFor(sc.String("target_codec"), saccel), time.Since(sstart).Round(time.Second))
+	if downscaled {
+		snote += ", downscaled"
+	}
+	r.Log("info", "secondary output ready: "+sname+" — "+snote)
+	res.Extra = append(res.Extra, plugin.Output{
+		Role: "secondary", Path: sout, Name: sname, Note: snote,
+		Width: sInfo.Width, Height: sInfo.Height, Codec: sInfo.Codec, Downscaled: downscaled,
+	})
+	return res, nil
+}
+
+// displaySize is the coded size of the source video, rotated when the stream
+// carries a 90/270° rotation so portrait phone videos fit the box correctly.
+func displaySize(info *probe.Info) (int, int) { return info.DisplaySize() }
+
+// scaledReporter maps 0..1 progress of one encode into [lo, hi] of the job.
+type scaledReporter struct {
+	plugin.Reporter
+	lo, hi float64
+}
+
+func (s *scaledReporter) Progress(f float64) { s.Reporter.Progress(s.lo + f*(s.hi-s.lo)) }
+
+// runEncode runs one ffmpeg invocation and verifies its output.
+func runEncode(ctx context.Context, args []string, out string, info *probe.Info, r plugin.Reporter) (*probe.Info, string, error) {
 	cmd := exec.CommandContext(ctx, Binary, args...)
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
 	cmd.WaitDelay = 10 * time.Second
@@ -362,16 +571,15 @@ func (p *Plugin) Execute(ctx context.Context, t *plugin.Task, r plugin.Reporter)
 	cmd.Stderr = stderr
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	start := time.Now()
 	if err := cmd.Start(); err != nil {
-		return nil, &plugin.Error{Reason: fmt.Sprintf("could not start ffmpeg: %v", err)}
+		return nil, "", &plugin.Error{Reason: fmt.Sprintf("could not start ffmpeg: %v", err)}
 	}
 	speed := parseProgress(stdout, info.Duration, r)
 	err = cmd.Wait()
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, "", ctx.Err()
 	}
 	if err != nil {
 		code := -1
@@ -379,7 +587,7 @@ func (p *Plugin) Execute(ctx context.Context, t *plugin.Task, r plugin.Reporter)
 		if errors.As(err, &ee) {
 			code = ee.ExitCode()
 		}
-		return nil, &plugin.Error{
+		return nil, "", &plugin.Error{
 			Reason:  fmt.Sprintf("ffmpeg exited with code %d: %s", code, stderr.ErrorLines(3)),
 			LogTail: stderr.String(),
 		}
@@ -392,21 +600,17 @@ func (p *Plugin) Execute(ctx context.Context, t *plugin.Task, r plugin.Reporter)
 	r.Stage("verifying")
 	outInfo, _, err := probe.File(ctx, out)
 	if err != nil {
-		return nil, &plugin.Error{Reason: "output verification failed: " + err.Error(), LogTail: stderr.String()}
+		return nil, "", &plugin.Error{Reason: "output verification failed: " + err.Error(), LogTail: stderr.String()}
 	}
 	if !outInfo.HasVideo() {
-		return nil, &plugin.Error{Reason: "output verification failed: no video stream in output", LogTail: stderr.String()}
+		return nil, "", &plugin.Error{Reason: "output verification failed: no video stream in output", LogTail: stderr.String()}
 	}
 	if info.Duration > 0 && outInfo.Duration > 0 {
 		if diff := math.Abs(info.Duration - outInfo.Duration); diff > math.Max(2, info.Duration*0.02) {
-			return nil, &plugin.Error{Reason: fmt.Sprintf("output verification failed: duration %.1fs differs from source %.1fs", outInfo.Duration, info.Duration), LogTail: stderr.String()}
+			return nil, "", &plugin.Error{Reason: fmt.Sprintf("output verification failed: duration %.1fs differs from source %.1fs", outInfo.Duration, info.Duration), LogTail: stderr.String()}
 		}
 	}
-	note := fmt.Sprintf("%s → %s %dx%d (%s) in %s", info.Codec, outInfo.Codec, outInfo.Width, outInfo.Height, encoderFor(cfg.String("target_codec"), accel), time.Since(start).Round(time.Second))
-	if speed != "" {
-		note += ", " + speed
-	}
-	return &plugin.Result{OutputPath: out, OutputName: base + ext, Note: note}, nil
+	return outInfo, speed, nil
 }
 
 // parseProgress consumes `-progress pipe:1` output and reports a fraction.

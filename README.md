@@ -89,14 +89,37 @@ Go to **Settings → Nodes → Add node** and follow the guided flow:
 
 1. Name the node and confirm the server URL the node can reach. Set `KF_PUBLIC_URL` on the
    coordinator to pre-fill it.
-2. Copy the generated Docker Compose, `docker run` or binary snippet. It contains a
-   single-use pairing token that expires after 1 hour.
+2. Copy the generated Docker Compose, `docker run`, binary or **Apple silicon** snippet. It
+   contains a single-use pairing token that expires after 1 hour.
 3. The checklist updates live: *node connected → handshake & key exchange → first heartbeat
    verified → connection health*, along with the hardware the node detected.
 
 The token is exchanged for a permanent node key, stored in the node's `/config/node.json`.
 **Re-pair** issues a token bound to the existing node and rotates its key. **Unlink** revokes
 the key and returns the node's running jobs to the queue.
+
+### Apple silicon (M1–M4 Macs)
+
+The published image is built for x86_64 (amd64) Linux hosts. On an Apple silicon Mac it would
+only run under emulation, and its `/dev/dri` GPU passthrough fails on macOS. Build a native
+`linux/arm64` image instead from the [`docker-arm/`](docker-arm/) folder. The **Apple silicon**
+tab in the add-node flow shows this warning and a ready-made snippet:
+
+```bash
+git clone https://github.com/novapixel1010/kyberforge.git
+cd kyberforge/docker-arm
+cp .env.example .env    # KF_SERVER_URL, KF_PAIR_TOKEN, KF_NODE_NAME from the add-node flow
+docker compose build    # builds kyberforge:arm64 (build context: the repository root)
+docker compose up -d
+```
+
+- Docker on macOS has no GPU access, so FFmpeg encodes on the CPU (libx264/libx265/SVT-AV1).
+  Plugins set to VAAPI, QSV or NVENC fall back to software with a warning in the job log. Give
+  Docker Desktop enough CPUs and memory under **Settings → Resources**.
+- The image is local only (`pull_policy: never`). *No such image* means the build step hasn't
+  run yet.
+- Shared transfer mode: uncomment the media volumes in `docker-arm/docker-compose.yml` and keep
+  the container paths identical to the main server's.
 
 ### File transfer mode (per node)
 
@@ -181,6 +204,9 @@ docker run -d --name kf-node --restart unless-stopped \
     server and streams the live log and exit status. It writes a new binary to
     `/config/builds/`, which you install yourself and then restart.
   - **Script packages (no rebuild)**: the runtime-installed repository plugins described above.
+  - **FFmpeg → Secondary output** (off by default). Optionally writes a second, more compatible
+    copy next to the main file, e.g. `Movie.mkv` plus `Movie.compat.mp4`. See
+    [Secondary output](#secondary-output-ffmpeg-plugin) below.
 - **Settings → Nodes.** The onboarding flow, plus cards for each linked node: online status,
   hardware (CPU, RAM, GPUs, FFmpeg hardware encoders), worker usage, and the re-pair and unlink
   actions.
@@ -283,6 +309,50 @@ type Executor interface {
 }
 ```
 
+## Secondary output (FFmpeg plugin)
+
+The FFmpeg plugin can produce a second video file in the same job, for older TVs, phones or
+low-bandwidth streaming. It is **off by default**, and saved configurations from earlier
+versions keep producing exactly the same single output.
+
+Turn on **Settings → Plugins → FFmpeg → Settings → Secondary output → Also create a secondary,
+more compatible copy**. The remaining options appear only once it is on:
+
+| Option | Default | Notes |
+| --- | --- | --- |
+| File-name suffix | `.compat` | Added before the extension: `Movie.mkv` → `Movie.compat.mp4`. Letters, digits, space and `. _ - ( ) [ ]` only (max 40); it can't be empty. |
+| Video codec | H.264 | H.264, HEVC, AV1, or *Same as main output*. |
+| Container | MP4 | MP4, MKV, or *Same as main output*. |
+| Quality | 23 | CRF / QP / CQ for the secondary encode. |
+| Audio | AAC stereo 160k | Or *Same as main output*. |
+| Downscale the secondary copy | off | When on, **Target size** appears: 1440p, 1080p, 720p (default) or 480p. |
+| Extra output arguments (secondary) | empty | Advanced; the main output's extra arguments are not applied. |
+
+How it behaves:
+
+- The secondary copy is encoded **from the original source** after the main output, never from
+  the main output, so quality loss doesn't compound. Hardware acceleration follows the main
+  setting. Subtitles, chapters and metadata are handled the same way as for the main output
+  (text subtitles become `mov_text` in MP4; image subtitles can't go into MP4 and are dropped).
+- **Downscaling** fits the video inside the target box (e.g. 1280×720) while keeping the aspect
+  ratio and even dimensions. Smaller sources are never upscaled. Portrait or rotated video is
+  fitted by its displayed size: a 1080×1920 phone video becomes 404×720.
+- **All or nothing.** If either encode fails or the job is cancelled, neither file is
+  delivered and the scratch files are removed. The failure reason says which encode failed,
+  e.g. `secondary output failed (main output discarded): ffmpeg exited with code 8: …`.
+- **Collisions.** A suffix that would make the secondary file overwrite the main output or the
+  source is rejected when you save the settings, and checked again before anything is moved.
+  Any existing file with the secondary name in the destination folder is replaced, the same
+  as the main output.
+- **Nodes.** This works in all transfer modes. Network nodes upload both files and KyberForge
+  moves them together. Shared nodes write both into the library.
+- **Visibility.** The job drawer lists every output under **Outputs** with its role,
+  resolution, codec and a *Downscaled* tag. The completion note gets an extra part, e.g.
+  `· + secondary Movie.compat.mp4 (1280x720 downscaled, 812 MiB)`. The API and the dashboard
+  push include an `outputs` array.
+- When the main output is skipped (**Skip files already in the target codec**), the whole job is
+  skipped and no secondary copy is made.
+
 ## Custom root CA (internal HTTPS)
 
 If KyberForge talks to HTTPS services that use certificates from your own CA, it needs to trust
@@ -327,7 +397,6 @@ What happens at startup:
   - a server certificate instead of the CA
 - Don't set `SSL_CERT_FILE` yourself: it *replaces* the public roots. KyberForge warns if it is set.
 
-## API
 ## API
 
 The REST API, the SSE event stream, the node protocol and the dashboard push payload are

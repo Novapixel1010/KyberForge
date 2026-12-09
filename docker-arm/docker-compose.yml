@@ -1,0 +1,49 @@
+# KyberForge worker node for Apple silicon (M1/M2/M3/M4) and other ARM64 hosts.
+#
+# There is no prebuilt Apple silicon image: build it here first.
+#
+#   cd docker-arm
+#   cp .env.example .env        # then fill in the values from Settings → Nodes → Connect a node
+#   docker compose build        # builds kyberforge:arm64 from the repository root
+#   docker compose up -d
+#
+# No /dev/dri or NVIDIA settings: Docker on macOS has no GPU passthrough, so
+# FFmpeg encodes on the CPU. Give Docker Desktop enough CPUs and memory
+# (Settings → Resources) for transcoding.
+#
+# Running the coordinator (web UI) on a Mac instead of a node? Set
+# KF_MODE=serve in .env, uncomment `ports`, and map /media/files and
+# /media/movies below.
+services:
+  kyberforge-node:
+    image: kyberforge:arm64
+    pull_policy: never                   # local build only; "No such image" means: run `docker compose build`
+    platform: linux/arm64
+    build:
+      context: ..                        # repository root (Go module + web UI)
+      dockerfile: docker-arm/Dockerfile
+      platforms: [linux/arm64]
+      args:
+        VERSION: ${KF_VERSION:-dev}
+    container_name: ${KF_CONTAINER_NAME:-kyberforge-node}
+    restart: unless-stopped
+    environment:
+      - KF_MODE=${KF_MODE:-node}
+      - KF_SERVER_URL=${KF_SERVER_URL:-}
+      - KF_PAIR_TOKEN=${KF_PAIR_TOKEN:-}
+      - KF_NODE_NAME=${KF_NODE_NAME:-apple-silicon}
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - TZ=${TZ:-Etc/UTC}
+      # Internal HTTPS (homelab CA)? Also uncomment the ./certs volume below.
+      # - CUSTOM_CA_CERT=/certs/homelab-root.pem
+    volumes:
+      - ./config:/config                 # node key (node.json) after pairing
+      - ./cache:/tmp/unmanic             # transcode scratch cache
+      # Shared transfer mode only: host paths may differ, but the CONTAINER
+      # paths (right side) must be exactly the same as on the main server.
+      # - /Volumes/Media/queue:/media/files
+      # - /Volumes/Media/finished:/media/movies
+      # - ./certs:/certs:ro
+    # ports:
+    #   - "8888:8888"                    # only with KF_MODE=serve

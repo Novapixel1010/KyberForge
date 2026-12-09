@@ -332,6 +332,9 @@ export function mount(el) {
 
   function applyShowIf(form) {
     const vals = Object.fromEntries(new FormData(form));
+    // Checkboxes: FormData omits unchecked boxes and reports "on" for checked
+    // ones; show_if conditions on bool fields use "true"/"false".
+    form.querySelectorAll('input[type="checkbox"][name]').forEach((c) => { vals[c.name] = c.checked ? "true" : "false"; });
     const matches = (cond) => !cond || Object.entries(cond).every(([k, allowed]) => allowed.includes(vals[k]));
     form.querySelectorAll("[data-show-if]").forEach((n) => { n.hidden = !matches(JSON.parse(n.dataset.showIf)); });
     form.querySelectorAll("[data-note]").forEach((n) => {

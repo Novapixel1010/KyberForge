@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -26,14 +27,26 @@ type Stream struct {
 
 // Info is the parsed result of probing a media file.
 type Info struct {
-	Format   string   `json:"format"`
-	Duration float64  `json:"duration"`
-	BitRate  int64    `json:"bit_rate"`
-	Width    int      `json:"width"`
-	Height   int      `json:"height"`
-	Codec    string   `json:"codec"`
-	PixFmt   string   `json:"pix_fmt"`
+	Format   string  `json:"format"`
+	Duration float64 `json:"duration"`
+	BitRate  int64   `json:"bit_rate"`
+	Width    int     `json:"width"`
+	Height   int     `json:"height"`
+	Codec    string  `json:"codec"`
+	PixFmt   string  `json:"pix_fmt"`
+	// Rotation is the display rotation of the main video stream in degrees
+	// (0, 90, 180, 270), from the display matrix or legacy rotate tag.
+	Rotation int      `json:"rotation,omitempty"`
 	Streams  []Stream `json:"streams"`
+}
+
+// DisplaySize is the frame size after applying rotation (what players show
+// and what FFmpeg's filters see with autorotation enabled).
+func (i *Info) DisplaySize() (int, int) {
+	if i.Rotation == 90 || i.Rotation == 270 {
+		return i.Height, i.Width
+	}
+	return i.Width, i.Height
 }
 
 // HasVideo reports whether a real video stream was found.
@@ -50,6 +63,9 @@ type rawOutput struct {
 		Channels    int               `json:"channels"`
 		Tags        map[string]string `json:"tags"`
 		Disposition map[string]int    `json:"disposition"`
+		SideData    []struct {
+			Rotation float64 `json:"rotation"`
+		} `json:"side_data_list"`
 	} `json:"streams"`
 	Format struct {
 		FormatName string `json:"format_name"`
@@ -97,6 +113,16 @@ func Parse(b []byte) (*Info, error) {
 		// Cover art is exposed as a video stream; skip attached pictures.
 		if s.CodecType == "video" && s.Disposition["attached_pic"] == 0 && info.Width == 0 {
 			info.Width, info.Height, info.Codec, info.PixFmt = s.Width, s.Height, s.CodecName, s.PixFmt
+			rot := 0.0
+			for _, sd := range s.SideData {
+				if sd.Rotation != 0 {
+					rot = sd.Rotation
+				}
+			}
+			if rot == 0 {
+				rot, _ = strconv.ParseFloat(s.Tags["rotate"], 64)
+			}
+			info.Rotation = ((int(math.Round(rot)) % 360) + 360) % 360
 		}
 	}
 	return info, nil
