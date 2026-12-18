@@ -1,0 +1,9 @@
+{
+  "title": "About this project",
+  "paragraph": "KyberForge turns spare machines into a shared encoding farm. Point it at your media library, pick the modules you need, and it spreads the work across every node you add.",
+  "links": [
+    { "label": "GitHub repository", "url": "https://github.com/novapixel1010/kyberforge" },
+    { "label": "Report an issue", "url": "https://github.com/novapixel1010/kyberforge/issues" },
+    { "label": "Releases", "url": "https://github.com/novapixel1010/kyberforge/releases" }
+  ]
+}

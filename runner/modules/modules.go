@@ -69,6 +69,20 @@ var Core = []Spec{
 			"- Compress files matching glob patterns (for example `*.log,*.tar`) with LZ4 or LZ4-HC\n- Or decompress `.lz4` archives\n- Progress is measured from bytes read\n\n" +
 			"The `lz4` binary is already in the official image, so nothing else needs installing.",
 	},
+	{
+		Path: CoreModule + "/runner/plugin/audio", Name: "FFmpeg Audio Converter", Author: "KyberForge",
+		Summary:   "Convert music and other audio-only files to AAC, MP3, Opus, FLAC or AC3, keeping tags and cover art.",
+		Tags:      []string{"audio", "music", "transcode"},
+		PluginIDs: []string{"audio"}, Requires: []string{"ffmpeg", "ffprobe"},
+		Platforms: []string{"linux/amd64", "linux/arm64"}, GPUs: []string{},
+		Options: []string{"Convert to (AAC / MP3 / Opus / FLAC / AC3)", "Bitrate", "Channels", "Skip files already in target codec", "File extensions"},
+		Description: "# FFmpeg Audio Converter\n\nFor music libraries: converts audio-only files (FLAC, WAV, MP3, M4A, Ogg, WMA, AIFF, APE, WavPack …) " +
+			"and leaves anything with a real video stream to the video module.\n\n" +
+			"- **AAC (.m4a)** with `libfdk_aac` when the node's FFmpeg includes it, otherwise FFmpeg's native `aac`\n" +
+			"- **MP3** (`libmp3lame`), **Opus** (`libopus`), **FLAC** (lossless) and **AC3 / Dolby Digital** (5.1 maximum; larger layouts are downmixed)\n" +
+			"- Tags are kept, and cover art is kept for M4A, MP3 and FLAC\n- Every output is re-probed and its duration checked\n\n" +
+			"Runs on the CPU and needs only `ffmpeg` and `ffprobe`, which are already in the official image.",
+	},
 }
 
 // Running is a module linked into this binary.

@@ -23,13 +23,15 @@ COPY . .
 COPY --from=web /src/web/dist ./web/dist
 ARG VERSION=dev
 ARG COMMIT=unknown
-ARG BUILD_DATE=unknown
+# Empty = stamped with the build time (UTC) automatically.
+ARG BUILD_DATE=""
 # Compiled plugin modules (xcaddy-style). Empty = the standard build
 # (cmd/kyberforge: core + ffmpeg). Otherwise a space-separated list of
 # module[@version] passed to kfbuild as --with flags, e.g.
 #   --build-arg KF_MODULES="github.com/novapixel1010/kyberforge/runner/plugin/ffmpeg github.com/novapixel1010/kyberforge/runner/plugin/lz4"
 ARG KF_MODULES=""
 RUN set -e; \
+    BUILD_DATE="${BUILD_DATE:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"; \
     if [ -z "$KF_MODULES" ]; then \
       CGO_ENABLED=0 go build -trimpath -buildvcs=false \
         -ldflags "-s -w \

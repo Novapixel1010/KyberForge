@@ -83,6 +83,14 @@ make docker
 
 Pass `--build-arg FFMPEG_FLAVOR=jellyfin` to use `jellyfin-ffmpeg7` instead.
 
+**Build date and commit.** Images built with `docker build` or `docker compose build` stamp the
+build time automatically, so **Settings → About** shows it instead of `unknown`. To set it
+yourself, or to record the commit too, pass build args (`make docker` already does this):
+
+```bash
+docker build --build-arg BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ) --build-arg COMMIT=$(git rev-parse --short HEAD) -t kyberforge .
+```
+
 ## Adding worker nodes
 
 Go to **Settings → Nodes → Add node** and follow the guided flow:
@@ -295,7 +303,11 @@ docker run -d --name kf-node --restart unless-stopped \
 - **Settings → Nodes.** The onboarding flow, plus cards for each linked node: online status,
   hardware (CPU, RAM, GPUs, FFmpeg hardware encoders), worker usage, and the re-pair and unlink
   actions.
-- **Settings → About.** Version, commit, build date, Go version, uptime and paths, plus the
+- **Settings → About.** Version, commit, build date, Go version, uptime and paths. A panel
+  next to them shows a short paragraph and links. They come from
+  [`internal/about/about.json`](internal/about/about.json), which is compiled into the binary:
+  edit that file and rebuild to change them (they can't be changed at runtime). Only
+  `http(s)://` and `mailto:` links are shown. Below that is the
   **External Dashboard Push** card: enable it, set the base URL and optional bearer token, and use
   **Test Push**, which shows the exact HTTP status or connection error. Disabled by default.
 
@@ -393,6 +405,38 @@ type Executor interface {
     Execute(ctx context.Context, t *Task, r Reporter) (*Result, error) // do the work, report stage/progress/logs
 }
 ```
+
+## Audio
+
+**FFmpeg plugin audio options.** *Audio* can be *Copy (passthrough)*, *AAC*, *AC3 (Dolby
+Digital)* or *Opus*. The audio bitrate applies per track. AC3 carries at most 5.1, so tracks
+with more channels (e.g. 7.1) are downmixed to 5.1 and other tracks keep their layout. Use
+448k–640k for 5.1 AC3 (640k is the AC3 maximum).
+
+**AAC uses `libfdk_aac`** (Fraunhofer FDK AAC) when the node's FFmpeg includes it. Otherwise it
+falls back to FFmpeg's native `aac` encoder and logs a warning in the job log. `libfdk_aac` is
+non-free and can't be redistributed, so distro FFmpeg packages and the official image don't
+include it. To use it, build FFmpeg with `--enable-libfdk-aac --enable-nonfree` and point
+`KF_FFMPEG` (and `KF_FFPROBE`) at that build on each node. This applies to the main output, the
+secondary output and the audio module.
+
+**FFmpeg Audio Converter module** (`runner/plugin/audio`, plugin ID `audio`). This module
+converts music and other audio-only files. It is in the **Module catalogue**, so select it
+there and rebuild, or add `--with github.com/novapixel1010/kyberforge/runner/plugin/audio`
+to `kfbuild`. It only picks up files that have audio and no video stream (embedded cover art
+doesn't count as video), so video files are left to the FFmpeg plugin.
+
+| Option | Default | Notes |
+| --- | --- | --- |
+| Convert to | AAC (`.m4a`) | AAC `.m4a`, MP3 `.mp3` (libmp3lame), Opus `.opus` (libopus), FLAC `.flac` (lossless) or AC3 `.ac3`. |
+| Bitrate | 256k | Lossy targets only. |
+| Channels | Keep | Keep, stereo or mono. AC3 downmixes sources with more than 5.1 channels. |
+| Skip files already in the target codec | on | |
+| File extensions | `.flac,.wav,.mp3,.m4a,.aac,.ogg,.opus,.wma,.aiff,.aif,.ape,.wv` | |
+
+Tags are kept, and cover art is kept for AAC, MP3 and FLAC. The output takes the target's
+extension (`Song.flac` → `Song.m4a`), and each result is checked for an audio stream with the
+source's duration.
 
 ## Secondary output (FFmpeg plugin)
 

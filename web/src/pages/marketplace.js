@@ -9,6 +9,7 @@ export function pluginIcon(p, cls = "") {
     return `<img class="plugin-icon img ${cls}" src="${esc(p.icon)}" alt="" loading="lazy" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'plugin-icon ${cls}',textContent:'${esc((p.name || p.id || "?")[0].toUpperCase())}'}))"/>`;
   }
   if (p.id === "ffmpeg") return `<div class="plugin-icon ${cls}">${icon("gpu")}</div>`;
+  if (p.id === "audio") return `<div class="plugin-icon ${cls}">${icon("music")}</div>`;
   if (p.id === "lz4") return `<div class="plugin-icon ${cls}">${icon("plug")}</div>`;
   return `<div class="plugin-icon letter ${cls}">${esc((p.name || p.id || "?")[0].toUpperCase())}</div>`;
 }

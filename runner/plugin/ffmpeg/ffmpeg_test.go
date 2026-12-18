@@ -91,3 +91,20 @@ func TestDefaultCPUEncoderNote(t *testing.T) {
 		t.Fatalf("default build or extra args placement wrong: %s", a)
 	}
 }
+
+func TestAudioAC3AndAACEncoder(t *testing.T) {
+	info := &probe.Info{Width: 1920, Height: 1080, Codec: "h264", Streams: []probe.Stream{
+		{CodecType: "video"}, {CodecType: "audio", Channels: 8}, {CodecType: "audio", Channels: 2}}}
+	a := strings.Join(BuildArgs("i", "o.mkv", info, cfg(map[string]any{"audio_codec": "ac3", "audio_bitrate": "640k"}), "none"), " ")
+	if !strings.Contains(a, "-c:a ac3 -b:a 640k") || !strings.Contains(a, "-ac:a:0 6") || strings.Contains(a, "-ac:a:1") {
+		t.Errorf("ac3 args wrong (only the 7.1 track should be downmixed): %s", a)
+	}
+	fdk := strings.Join(BuildArgs("i", "o.mkv", info, withKey(cfg(map[string]any{"audio_codec": "aac"}), "aac_encoder", "libfdk_aac"), "none"), " ")
+	if !strings.Contains(fdk, "-c:a libfdk_aac") {
+		t.Errorf("aac should use the resolved encoder: %s", fdk)
+	}
+	def := strings.Join(BuildArgs("i", "o.mkv", info, cfg(map[string]any{"audio_codec": "aac"}), "none"), " ")
+	if !strings.Contains(def, "-c:a aac") {
+		t.Errorf("aac without a resolved encoder should use native aac: %s", def)
+	}
+}

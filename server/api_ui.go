@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/novapixel1010/kyberforge/internal/about"
 	"github.com/novapixel1010/kyberforge/internal/dashpush"
 	"github.com/novapixel1010/kyberforge/internal/version"
 	"github.com/novapixel1010/kyberforge/runner"
@@ -732,5 +733,6 @@ func (s *Server) handleAbout(w http.ResponseWriter, r *http.Request) {
 		"cache_dir": s.Cfg.CacheDir,
 		"files":     files,
 		"tls":       tlsca.Current(),
+		"project":   about.Get(),
 	})
 }
