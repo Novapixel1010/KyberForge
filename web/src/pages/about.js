@@ -25,6 +25,16 @@ function caHTML(t) {
   </section>`;
 }
 
+// Project details compiled into the binary from internal/about/about.json.
+function projectHTML(p) {
+  if (!p || (!p.paragraph && !(p.links || []).length)) return "";
+  return `<aside class="about-project">
+    ${p.title ? `<h3>${esc(p.title)}</h3>` : ""}
+    ${p.paragraph ? `<p class="muted">${esc(p.paragraph)}</p>` : ""}
+    ${(p.links || []).length ? `<ul class="about-links">${p.links.map((l) => `<li><a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${icon("link")}${esc(l.label)}</a></li>`).join("")}</ul>` : ""}
+  </aside>`;
+}
+
 export function mount(el) {
   el.innerHTML = `<div class="stack"><div id="aboutCard"><div class="muted pad">Loading…</div></div><div id="caCard"></div><div id="dashPush"></div></div>`;
   get("/about").then((a) => {
@@ -43,7 +53,7 @@ export function mount(el) {
     el.querySelector("#aboutCard").innerHTML = `<section class="card about">
       <div class="about-head"><img src="/favicon.svg" width="56" height="56" alt=""/><div><h2>Kyber<b>Forge</b></h2>
       <p class="muted">Self-hosted, distributed media &amp; task worker.</p></div></div>
-      <dl class="kv wide">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>
+      <div class="about-body"><dl class="kv wide">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>${projectHTML(a.project)}</div>
       <p class="muted small">${icon("info")} API: <code>/api/v1</code> (documented in <code>api/README.md</code>) · Health: <code>/healthz</code> · Live events: <code>/api/v1/events</code> (SSE)</p>
     </section>`;
     el.querySelector("#caCard").innerHTML = caHTML(a.tls);

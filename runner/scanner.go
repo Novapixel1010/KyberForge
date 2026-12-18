@@ -24,6 +24,7 @@ var mediaExts = map[string]bool{
 	".mts": true, ".webm": true, ".flv": true, ".mpg": true, ".mpeg": true, ".vob": true, ".ogv": true, ".3gp": true,
 	// audio (probed for duration so audio plugins can report progress)
 	".mp3": true, ".flac": true, ".m4a": true, ".aac": true, ".ogg": true, ".opus": true, ".wav": true,
+	".wma": true, ".aiff": true, ".aif": true, ".ape": true, ".wv": true,
 }
 
 // ScanResult summarises one library scan.

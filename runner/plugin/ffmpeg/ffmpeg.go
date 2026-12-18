@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/novapixel1010/kyberforge/runner/ffenc"
 	"github.com/novapixel1010/kyberforge/runner/plugin"
 	"github.com/novapixel1010/kyberforge/runner/probe"
 	"github.com/novapixel1010/kyberforge/runner/proc"
@@ -81,6 +82,16 @@ func FitBox(w, h, maxW, maxH int) (nw, nh int, scaled bool) {
 	return even(float64(w)*f, maxW), even(float64(h)*f, maxH), true
 }
 
+// withKey returns a copy of cfg with k set (the stored config is not changed).
+func withKey(cfg plugin.Config, k string, v any) plugin.Config {
+	c := plugin.Config{}
+	for kk, vv := range cfg {
+		c[kk] = vv
+	}
+	c[k] = v
+	return c
+}
+
 // secondaryConfig derives the encode settings of the secondary copy from the
 // main config: codec/container/quality/audio overrides, no main extra args.
 func secondaryConfig(cfg plugin.Config) plugin.Config {
@@ -137,9 +148,12 @@ func (p *Plugin) Manifest() plugin.Manifest {
 				Options: []plugin.Option{{Value: "none", Label: "Keep source resolution"}, {Value: "2160", Label: "2160p"}, {Value: "1440", Label: "1440p"}, {Value: "1080", Label: "1080p"}, {Value: "720", Label: "720p"}, {Value: "480", Label: "480p"}}},
 			{Key: "skip_if_target", Label: "Skip files already in the target codec", Type: plugin.FieldBool, Default: true, Group: "Video"},
 			{Key: "audio_codec", Label: "Audio", Type: plugin.FieldSelect, Default: "copy", Group: "Audio & subtitles",
-				Options: []plugin.Option{{Value: "copy", Label: "Copy (passthrough)"}, {Value: "aac", Label: "AAC"}, {Value: "opus", Label: "Opus"}}},
+				Options: []plugin.Option{{Value: "copy", Label: "Copy (passthrough)"}, {Value: "aac", Label: "AAC"}, {Value: "ac3", Label: "AC3 (Dolby Digital)"}, {Value: "opus", Label: "Opus"}},
+				Note: &plugin.FieldNote{Label: "Encoder", From: "audio_codec", Map: map[string]string{"aac": "libfdk_aac (falls back to aac if FFmpeg lacks it)", "ac3": "ac3", "opus": "libopus"},
+					ShowIf: map[string][]string{"audio_codec": {"aac", "ac3", "opus"}}}},
 			{Key: "audio_bitrate", Label: "Audio bitrate", Type: plugin.FieldString, Default: "192k", Group: "Audio & subtitles",
-				ShowIf: map[string][]string{"audio_codec": {"aac", "opus"}}},
+				Help:   "Per track, e.g. 192k for stereo AAC/Opus, 448k–640k for 5.1 AC3 (AC3 maximum 640k).",
+				ShowIf: map[string][]string{"audio_codec": {"aac", "ac3", "opus"}}},
 			{Key: "subtitles", Label: "Subtitles", Type: plugin.FieldSelect, Default: "copy", Group: "Audio & subtitles",
 				Help:    "MP4 only supports text subtitles; image-based tracks (PGS/VobSub) are dropped for MP4 output.",
 				Options: []plugin.Option{{Value: "copy", Label: "Keep"}, {Value: "drop", Label: "Remove"}}},
@@ -407,9 +421,28 @@ func buildArgs(in, out string, info *probe.Info, cfg plugin.Config, accel string
 	}
 	switch cfg.String("audio_codec") {
 	case "aac":
-		args = append(args, "-c:a", "aac", "-b:a", cfg.String("audio_bitrate"))
+		enc := cfg.String("aac_encoder") // resolved per node in Execute (libfdk_aac or aac)
+		if enc == "" {
+			enc = "aac"
+		}
+		args = append(args, "-c:a", enc, "-b:a", cfg.String("audio_bitrate"))
 		if ch := cfg.Int("audio_channels"); ch > 0 {
 			args = append(args, "-ac", strconv.Itoa(ch))
+		}
+	case "ac3":
+		args = append(args, "-c:a", "ac3", "-b:a", cfg.String("audio_bitrate"))
+		// AC3 carries at most 5.1: downmix only tracks with more channels.
+		if info != nil {
+			n := 0
+			for _, st := range info.Streams {
+				if st.CodecType != "audio" {
+					continue
+				}
+				if st.Channels > 6 {
+					args = append(args, fmt.Sprintf("-ac:a:%d", n), "6")
+				}
+				n++
+			}
 		}
 	case "opus":
 		args = append(args, "-c:a", "libopus", "-b:a", cfg.String("audio_bitrate"))
@@ -431,6 +464,13 @@ func buildArgs(in, out string, info *probe.Info, cfg plugin.Config, accel string
 // Execute implements plugin.Executor.
 func (p *Plugin) Execute(ctx context.Context, t *plugin.Task, r plugin.Reporter) (*plugin.Result, error) {
 	cfg := t.Config
+	if cfg.String("audio_codec") == "aac" || (cfg.Bool("secondary_enabled") && cfg.String("secondary_audio") == "aac") {
+		enc, fallback := ffenc.AAC(Binary)
+		if fallback {
+			r.Log("warn", ffenc.FallbackNote)
+		}
+		cfg = withKey(cfg, "aac_encoder", enc)
+	}
 	info := t.Probe
 	if info == nil {
 		r.Stage("probing")

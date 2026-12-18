@@ -41,8 +41,10 @@ COPY . .
 COPY --from=web /src/web/dist ./web/dist
 ARG VERSION=dev
 ARG COMMIT=unknown
-ARG BUILD_DATE=unknown
-RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-arm64} go build -trimpath -buildvcs=false \
+# Empty = stamped with the build time (UTC) automatically.
+ARG BUILD_DATE=""
+RUN BUILD_DATE="${BUILD_DATE:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"; \
+    CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-arm64} go build -trimpath -buildvcs=false \
       -ldflags "-s -w \
         -X github.com/novapixel1010/kyberforge/internal/version.Version=${VERSION} \
         -X github.com/novapixel1010/kyberforge/internal/version.Commit=${COMMIT} \
